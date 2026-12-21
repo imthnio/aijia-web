@@ -153,7 +153,7 @@ class AccountManager:
     @staticmethod
     def _looks_like_auth_error(exc: Exception) -> bool:
         message = (str(exc) + " " + str(getattr(exc, "code", ""))).lower()
-        return any(word in message for word in ("token", "1011", "1008", "1014", "401", "登录", "过期", "expired"))
+        return any(word in message for word in ("token", "1011", "1008", "1014", "401", "5200004", "登录", "过期", "expired"))
 
     def _force_refresh(self) -> None:
         errors = []
@@ -203,6 +203,9 @@ class AccountManager:
             if exc.code == "no_device_session" or not self._looks_like_auth_error(exc):
                 raise
             self._force_refresh()
+            # getLiveAddress authenticates with the per-device jwtoken, which is
+            # issued by queryList, so refetch the list before retrying.
+            self.get_devices()
             dev = self._device(device_id)
             return dev, self.client.get_live_data(dev)
 

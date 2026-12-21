@@ -109,10 +109,9 @@ class AppState:
             config["device_id"] = secrets.token_hex(16)
         env_password = os.environ.get("AIJIA_WEB_PASSWORD", "")
         if env_password:
-            fingerprint = hashlib.sha256(env_password.encode("utf-8")).hexdigest()
-            if config.get("env_fingerprint") != fingerprint or not config.get("password"):
+            if not config.get("password") or not _verify_password(env_password, config["password"]):
                 config["password"] = _hash_password(env_password)
-                config["env_fingerprint"] = fingerprint
+            config.pop("env_fingerprint", None)
         elif not config.get("password"):
             password = secrets.token_urlsafe(10)
             config["password"] = _hash_password(password)
