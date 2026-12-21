@@ -1,0 +1,58 @@
+PASS 16.30:1 | LIGHT solid · primary / canvas | #0F172A on #F1F5F9
+PASS 17.85:1 | LIGHT solid · primary / surface | #0F172A on #FFFFFF
+PASS 14.48:1 | LIGHT solid · primary / subtle | #0F172A on #E2E8F0
+PASS 7.58:1 | LIGHT solid · secondary / surface | #475569 on #FFFFFF
+PASS 6.92:1 | LIGHT solid · secondary / canvas | #475569 on #F1F5F9
+PASS 6.15:1 | LIGHT solid · secondary / subtle | #475569 on #E2E8F0
+PASS 6.32:1 | LIGHT solid · tertiary / surface | #526174 on #FFFFFF
+PASS 4.58:1 | LIGHT solid · accent text / canvas | #15803D on #F1F5F9
+PASS 5.02:1 | LIGHT solid · accent text / surface | #15803D on #FFFFFF
+PASS 5.02:1 | LIGHT solid · on accent / accent | #FFFFFF on #15803D
+PASS 7.13:1 | LIGHT solid · on accent / accent hover | #FFFFFF on #166534
+PASS 6.47:1 | LIGHT solid · on danger / danger | #FFFFFF on #B91C1C
+PASS 6.47:1 | LIGHT solid · danger text / surface | #B91C1C on #FFFFFF
+PASS 5.30:1 | LIGHT solid · danger text / danger soft | #B91C1C on #FEE2E2
+PASS 6.37:1 | LIGHT solid · warning text / warning soft | #92400E on #FEF3C7
+PASS 6.49:1 | LIGHT solid · success text / success soft | #166534 on #DCFCE7
+PASS 17.06:1 | DARK solid · primary / canvas | #F8FAFC on #0F172A
+PASS 14.98:1 | DARK solid · primary / surface | #F8FAFC on #1B2336
+PASS 12.77:1 | DARK solid · primary / subtle | #F8FAFC on #272F42
+PASS 6.96:1 | DARK solid · secondary / canvas | #94A3B8 on #0F172A
+PASS 6.11:1 | DARK solid · secondary / surface | #94A3B8 on #1B2336
+PASS 5.21:1 | DARK solid · secondary / subtle | #94A3B8 on #272F42
+PASS 7.83:1 | DARK solid · accent / canvas | #22C55E on #0F172A
+PASS 6.88:1 | DARK solid · accent / surface | #22C55E on #1B2336
+PASS 5.86:1 | DARK solid · accent / subtle | #22C55E on #272F42
+PASS 7.83:1 | DARK solid · on accent / accent | #0F172A on #22C55E
+PASS 4.83:1 | DARK solid · on danger / danger | #FFFFFF on #DC2626
+PASS 8.26:1 | DARK solid · danger text / surface | #FCA5A5 on #1B2336
+PASS 9.41:1 | DARK solid · danger text / canvas | #FCA5A5 on #0F172A
+PASS 9.39:1 | DARK solid · warning text / surface | #FBBF24 on #1B2336
+PASS 8.99:1 | DARK solid · success text / surface | #4ADE80 on #1B2336
+PASS 10.00:1 | LIGHT topbar glass · primary | #0F172A on rgba(255,255,255,0.76) over #000000 → rgb(194,194,194)
+PASS 5.80:1 | LIGHT topbar glass · secondary | #334155 on rgba(255,255,255,0.76) over #000000 → rgb(194,194,194)
+PASS 6.81:1 | DARK topbar glass · primary | #F8FAFC on rgba(15,23,42,0.72) over #FFFFFF → rgb(82,88,102)
+PASS 5.78:1 | DARK topbar glass · secondary | #E2E8F0 on rgba(15,23,42,0.72) over #FFFFFF → rgb(82,88,102)
+PASS 12.99:1 | LIGHT dialog glass · primary | #0F172A on rgba(248,250,252,0.88) over #000000 → rgb(218,220,222)
+PASS 5.51:1 | LIGHT dialog glass · secondary | #475569 on rgba(248,250,252,0.88) over #000000 → rgb(218,220,222)
+PASS 5.19:1 | LIGHT dialog glass · accent | #166534 on rgba(248,250,252,0.88) over #000000 → rgb(218,220,222)
+PASS 4.71:1 | LIGHT dialog glass · danger | #B91C1C on rgba(248,250,252,0.88) over #000000 → rgb(218,220,222)
+PASS 12.93:1 | DARK dialog glass · primary | #F8FAFC on rgba(11,18,32,0.88) over #FFFFFF → rgb(40,46,59)
+PASS 5.28:1 | DARK dialog glass · secondary | #94A3B8 on rgba(11,18,32,0.88) over #FFFFFF → rgb(40,46,59)
+PASS 5.94:1 | DARK dialog glass · accent | #22C55E on rgba(11,18,32,0.88) over #FFFFFF → rgb(40,46,59)
+PASS 7.13:1 | DARK dialog glass · danger | #FCA5A5 on rgba(11,18,32,0.88) over #FFFFFF → rgb(40,46,59)
+PASS 14.92:1 | LIGHT toast glass · primary | #0F172A on rgba(255,255,255,0.92) over #000000 → rgb(235,235,235)
+PASS 8.65:1 | LIGHT toast glass · secondary | #334155 on rgba(255,255,255,0.92) over #000000 → rgb(235,235,235)
+PASS 5.96:1 | LIGHT toast glass · accent | #166534 on rgba(255,255,255,0.92) over #000000 → rgb(235,235,235)
+PASS 5.41:1 | LIGHT toast glass · danger | #B91C1C on rgba(255,255,255,0.92) over #000000 → rgb(235,235,235)
+PASS 13.78:1 | DARK toast glass · primary | #F8FAFC on rgba(15,23,42,0.92) over #FFFFFF → rgb(34,42,59)
+PASS 5.62:1 | DARK toast glass · secondary | #94A3B8 on rgba(15,23,42,0.92) over #FFFFFF → rgb(34,42,59)
+PASS 6.33:1 | DARK toast glass · accent | #22C55E on rgba(15,23,42,0.92) over #FFFFFF → rgb(34,42,59)
+PASS 7.59:1 | DARK toast glass · danger | #FCA5A5 on rgba(15,23,42,0.92) over #FFFFFF → rgb(34,42,59)
+PASS 15.62:1 | LIGHT menu glass · primary | #0F172A on rgba(255,255,255,0.94) over #000000 → rgb(240,240,240)
+PASS 9.06:1 | LIGHT menu glass · secondary | #334155 on rgba(255,255,255,0.94) over #000000 → rgb(240,240,240)
+PASS 5.66:1 | LIGHT menu glass · danger | #B91C1C on rgba(255,255,255,0.94) over #000000 → rgb(240,240,240)
+PASS 14.63:1 | DARK menu glass · primary | #F8FAFC on rgba(15,23,42,0.94) over #FFFFFF → rgb(29,37,55)
+PASS 12.42:1 | DARK menu glass · secondary | #E2E8F0 on rgba(15,23,42,0.94) over #FFFFFF → rgb(29,37,55)
+PASS 8.07:1 | DARK menu glass · danger | #FCA5A5 on rgba(15,23,42,0.94) over #FFFFFF → rgb(29,37,55)
+TOTAL 57 PAIRS, FAILURES 0

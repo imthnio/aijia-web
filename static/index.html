@@ -3,163 +3,252 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#071017">
+  <meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F1F5F9" media="(prefers-color-scheme: light)">
   <meta name="description" content="移动爱家摄像头自托管网页监控台">
-  <title>爱家云监控 · 网页看家</title>
+  <title>爱家云监控 · 实时画面</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <div class="ambient ambient-a"></div>
-  <div class="ambient ambient-b"></div>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
 
-  <!-- 1. 网页访问密码 -->
-  <section id="gate" class="screen gate hidden" aria-labelledby="gate-title">
-    <div class="gate-card">
-      <div class="brand brand-center">
-        <span class="brand-mark" aria-hidden="true"><span></span></span>
-        <span class="brand-name">爱家云监控</span>
-      </div>
-      <div class="gate-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg>
-      </div>
-      <h1 id="gate-title">输入访问密码</h1>
-      <p class="gate-sub">这是你自己部署的私有监控台。输入服务端设置的访问密码后继续。</p>
-      <form id="gate-form" novalidate>
-        <label class="sr-only" for="gate-password">访问密码</label>
-        <div class="input-wrap">
-          <input id="gate-password" name="password" type="password" autocomplete="current-password" placeholder="访问密码" maxlength="256" required>
-          <button type="button" id="gate-eye" class="eye-btn" aria-label="显示或隐藏密码">显示</button>
-        </div>
-        <p id="gate-error" class="form-error" role="alert"></p>
-        <button type="submit" id="gate-submit" class="btn btn-primary btn-block">进入监控台</button>
-      </form>
-      <p class="gate-foot">视频只在你的浏览器与这台服务器之间传输</p>
-    </div>
-  </section>
+  <!-- Icon system: one stroke weight, 24px grid, no emoji. -->
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4.6 9.2A8 8 0 0 1 18.9 7L20 12"/><path d="M4 17v-5h5"/><path d="M19.4 14.8A8 8 0 0 1 5.1 17L4 12"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/><circle cx="12" cy="15.2" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 5H6.5A2.5 2.5 0 0 0 4 7.5v9A2.5 2.5 0 0 0 6.5 19H10"/><path d="M14.5 8.5L18 12l-3.5 3.5"/><path d="M8.5 12H18"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3.5 8.8A2.3 2.3 0 0 1 5.8 6.5h7.4a2.3 2.3 0 0 1 2.3 2.3v6.4a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3z"/><path d="M15.5 10.2l4-2.3a.7.7 0 0 1 1 .6v7a.7.7 0 0 1-1 .6l-4-2.3"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4.4l2.8 1.8"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4.5 9.5H8l4-3.5v12l-4-3.5H4.5z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18 6.8a7.4 7.4 0 0 1 0 10.4"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4.5 9.5H8l4-3.5v12l-4-3.5H4.5z"/><path d="M16 9.5l4.5 5M20.5 9.5l-4.5 5"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.8 12s3.3-6.2 9.2-6.2S21.2 12 21.2 12s-3.3 6.2-9.2 6.2S2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.1c.5-.1.9-.1 1.4-.1 5.9 0 9.2 6 9.2 6a15 15 0 0 1-2.5 3.3M6.1 7.4A15.8 15.8 0 0 0 2.8 12s3.3 6 9.2 6c1.4 0 2.7-.3 3.9-.8"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2l7 3v5.7c0 4.3-3 7.4-7 8.9-4-1.5-7-4.6-7-8.9V6.2z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9.2 16H2.8z"/><path d="M12 9.5v4.3"/><circle cx="12" cy="16.6" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.5L19 6.8"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+  </svg>
 
-  <!-- 2. 扫码绑定爱家账号 -->
-  <section id="link" class="screen link-screen hidden" aria-labelledby="link-title">
-    <header class="simple-head">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><span></span></span>
-        <span class="brand-name">爱家云监控</span>
-      </div>
-      <div class="head-actions">
-        <button id="link-lock" class="btn btn-ghost btn-small">锁定</button>
-      </div>
-    </header>
-    <div class="link-card">
-      <div class="link-copy">
-        <span class="eyebrow">一次性绑定</span>
-        <h1 id="link-title">用手机扫一下，<br>以后打开网页就能看。</h1>
-        <p>打开手机上的 <strong>移动爱家 App</strong>，使用扫一扫确认登录。绑定完成后，这台服务器会替你保持会话并自动续期。</p>
-        <ul class="steps">
-          <li><span>1</span>打开移动爱家 App 的扫一扫</li>
-          <li><span>2</span>扫描右侧二维码并在手机上确认</li>
-          <li><span>3</span>自动进入摄像头列表，无需再打开 App</li>
-        </ul>
-        <p class="privacy-note"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 3v6c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>登录凭据只保存在你的服务器上，不会发送到浏览器或第三方。</p>
-      </div>
-      <div class="qr-panel">
-        <div class="qr-shell" id="qr-shell">
-          <canvas id="qr-canvas" width="536" height="536" aria-label="爱家登录二维码"></canvas>
-          <div id="qr-dim" class="qr-dim hidden"><span>二维码已失效</span></div>
+  <!-- 1 · Access password -->
+  <div id="gate" class="view auth-view" hidden>
+    <main class="auth-split">
+      <section class="auth-story" aria-label="关于爱家云监控">
+        <div class="brand brand-on-dark">
+          <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 28 28"><rect width="28" height="28" rx="8" fill="currentColor"/><path d="M7.5 10.3A2.2 2.2 0 0 1 9.7 8h6.1a2.2 2.2 0 0 1 2.2 2.3v7.4a2.2 2.2 0 0 1-2.2 2.3H9.7a2.2 2.2 0 0 1-2.2-2.3z" fill="#0F172A"/><path d="M18.8 12l3.4-2v8l-3.4-2z" fill="#0F172A"/><circle cx="11.5" cy="14" r="1.7" fill="#22C55E"/></svg></span>
+          <span class="brand-word">爱家云监控</span>
         </div>
-        <div class="qr-status"><span class="pulse-dot" id="qr-dot"></span><span id="qr-status">正在生成二维码…</span></div>
-        <div class="qr-count" id="qr-count"></div>
-        <button id="qr-refresh" class="btn btn-soft btn-block">刷新二维码</button>
-      </div>
-    </div>
-    <p class="link-foot">二维码约 10 分钟内有效 · 登录后可随时在监控台退出账号</p>
-  </section>
-
-  <!-- 3. 监控台 -->
-  <div id="app" class="app hidden">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><span></span></span>
-        <span class="brand-name">爱家云监控</span>
-        <span class="brand-tag">自托管</span>
-      </div>
-      <div class="top-right">
-        <span class="account-chip" id="account-chip" title="当前绑定的爱家账号"><span class="account-dot"></span><span id="account-phone">—</span></span>
-        <button id="btn-refresh" class="btn btn-ghost btn-small" title="重新读取设备列表">刷新设备</button>
-        <button id="btn-lock" class="btn btn-ghost btn-small">锁定</button>
-        <button id="btn-logout" class="btn btn-danger-ghost btn-small">退出爱家账号</button>
-      </div>
-    </header>
-
-    <main>
-      <section class="hero">
-        <div>
-          <span class="eyebrow">家庭监控中心</span>
-          <h1>所有画面，<span>尽在眼前。</span></h1>
-          <p class="hero-sub">点击任意摄像头即可观看实时画面。服务器负责取流与 H.264 转码，主流浏览器直接播放。</p>
+        <div class="story-copy">
+          <p class="kicker kicker-on-dark">私有家庭监控台</p>
+          <h1>看一眼家里，<br>不用先打开 App。</h1>
+          <p class="story-lead">直播、云回放和云台控制，都在你自己的服务器上完成。浏览器只负责清晰地呈现。</p>
         </div>
-        <div class="hero-side">
-          <div class="stat-row">
-            <div class="stat"><span class="stat-num" id="stat-total">0</span><span class="stat-label">已绑定摄像头</span></div>
-            <div class="stat"><span class="stat-num accent" id="stat-online">0</span><span class="stat-label">当前在线</span></div>
-            <div class="stat"><span class="stat-num" id="stat-viewing">0</span><span class="stat-label">正在观看</span></div>
-          </div>
-          <div class="hero-actions">
-            <button id="btn-play-all" class="btn btn-primary"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>全部播放</button>
-            <button id="btn-stop-all" class="btn btn-soft"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>停止全部</button>
-          </div>
+        <div class="story-motif" aria-hidden="true">
+          <div class="lens-ring ring-1"></div><div class="lens-ring ring-2"></div><div class="lens-ring ring-3"></div>
+          <div class="lens-core"><span class="live-pip"></span><span>LIVE</span></div>
+          <div class="motif-note note-a">实时取流</div><div class="motif-note note-b">H.264 · HLS</div>
         </div>
+        <p class="story-foot">自托管 <span>·</span> 浏览器直接播放 <span>·</span> 会话自动续期</p>
       </section>
-
-      <div id="notice" class="notice hidden" role="status"></div>
-      <section id="camera-grid" class="camera-grid" aria-live="polite"></section>
-
-      <section id="empty" class="empty hidden">
-        <div class="empty-icon"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h8A2.5 2.5 0 0 1 16 8.5v7a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 3 15.5z"/><path d="M16 10.2l4.1-2.3a.8.8 0 0 1 1.2.7v6.8a.8.8 0 0 1-1.2.7L16 13.8z"/></svg></div>
-        <h2 id="empty-title">还没有找到摄像头</h2>
-        <p id="empty-text">请确认移动爱家账号下已绑定摄像头，然后点击刷新。</p>
-        <button id="empty-refresh" class="btn btn-primary">重新读取设备</button>
-      </section>
-
-      <section class="info-strip">
-        <div><span class="info-ico">01</span><div><strong>云端取流 · 本地转码</strong><p>通过官方接口获取临时视频流，FFmpeg 转成浏览器通用的 H.264/AAC HLS，不依赖手机保持亮屏。</p></div></div>
-        <div><span class="info-ico">02</span><div><strong>会话自动续期</strong><p>登录令牌过期前自动刷新；正在观看的直播每 25 秒自动保活，画面中断可直接重连。</p></div></div>
-        <div><span class="info-ico">03</span><div><strong>只属于你的监控台</strong><p>所有接口都需要网页登录态，视频分片使用随机地址，上游凭证不会出现在浏览器中。</p></div></div>
+      <section class="auth-work" aria-labelledby="gate-title">
+        <div class="auth-form">
+          <p class="kicker">访问验证</p>
+          <h2 id="gate-title">输入访问密码</h2>
+          <p class="form-intro">这是只属于你的监控台。验证通过后，才能连接已绑定的爱家账号。</p>
+          <form id="gate-form" novalidate>
+            <label class="field-label" for="gate-password">访问密码</label>
+            <div class="field-control">
+              <input id="gate-password" name="password" type="password" autocomplete="current-password" placeholder="输入服务端设置的密码" maxlength="256" required aria-describedby="gate-error gate-hint">
+              <button type="button" id="gate-eye" class="field-action" aria-label="显示密码" aria-pressed="false"><svg class="icon"><use href="#i-eye"></use></svg></button>
+            </div>
+            <p id="gate-error" class="field-error" role="alert" aria-live="assertive"></p>
+            <button type="submit" id="gate-submit" class="btn btn-primary btn-block btn-lg"><span class="btn-label">进入监控台</span></button>
+            <p id="gate-hint" class="field-hint">密码只用于本次网页访问，不会发送给爱家。</p>
+          </form>
+        </div>
+        <p class="auth-legal"><svg class="icon"><use href="#i-shield"></use></svg>视频只在你自己的服务器与这台浏览器之间传输</p>
       </section>
     </main>
-    <footer class="page-foot">
-      <span>爱家云监控 · 自托管网页监控台</span>
-      <span>仅供本人合法绑定的设备使用</span>
-    </footer>
   </div>
 
-  <!-- 云回放 -->
-  <div id="playback-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pb-title">
-    <div class="modal-backdrop" data-close="1"></div>
-    <div class="modal-card">
-      <header class="modal-head">
-        <div><span class="eyebrow">云端录像</span><h2 id="pb-title">云回放</h2></div>
-        <button id="pb-close" class="icon-btn" aria-label="关闭回放">&times;</button>
-      </header>
-      <div class="pb-layout">
-        <aside class="pb-side">
-          <label class="field-label" for="pb-date">选择日期</label>
-          <div class="date-row"><input id="pb-date" type="date"><button id="pb-search" class="btn btn-soft btn-small">查询</button></div>
-          <div id="pb-hint" class="pb-hint">正在查询当天的云录像…</div>
-          <div id="pb-list" class="pb-list"></div>
-        </aside>
-        <div class="pb-stage">
-          <div class="pb-viewer">
-            <video id="pb-video" controls playsinline></video>
-            <div id="pb-placeholder" class="pb-placeholder"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z" fill="currentColor" stroke="none"/></svg><span>从左侧选择一段录像进行回放</span></div>
-            <div id="pb-loading" class="pb-loading hidden"><span class="spinner"></span><p>正在载入回放…</p></div>
-          </div>
-          <div class="pb-caption"><span id="pb-status">云回放由爱家云端提供</span><button id="pb-stop" class="btn btn-soft btn-small hidden">停止回放</button></div>
+  <!-- 2 · Link AiJia account by QR -->
+  <div id="link" class="view setup-view" hidden>
+    <main class="auth-split">
+      <section class="auth-story" aria-label="绑定说明">
+        <div class="brand brand-on-dark">
+          <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 28 28"><rect width="28" height="28" rx="8" fill="currentColor"/><path d="M7.5 10.3A2.2 2.2 0 0 1 9.7 8h6.1a2.2 2.2 0 0 1 2.2 2.3v7.4a2.2 2.2 0 0 1-2.2 2.3H9.7a2.2 2.2 0 0 1-2.2-2.3z" fill="#0F172A"/><path d="M18.8 12l3.4-2v8l-3.4-2z" fill="#0F172A"/><circle cx="11.5" cy="14" r="1.7" fill="#22C55E"/></svg></span>
+          <span class="brand-word">爱家云监控</span>
         </div>
+        <div class="story-copy">
+          <p class="kicker kicker-on-dark">一次性连接</p>
+          <h1>扫码一次，<br>以后打开网页就能看。</h1>
+          <p class="story-lead">用手机上的移动爱家 App 确认登录。服务器会替你保持会话，在令牌到期前自动续期。</p>
+        </div>
+        <ol class="setup-steps">
+          <li><span class="step-index">01</span><div><strong>打开移动爱家 App</strong><p>使用右上角的扫一扫。</p></div></li>
+          <li><span class="step-index">02</span><div><strong>扫描二维码并确认</strong><p>只在你的手机上操作，无需输入账号密码。</p></div></li>
+          <li><span class="step-index">03</span><div><strong>进入监控台</strong><p>画面会自动出现，之后无需重复扫码。</p></div></li>
+        </ol>
+        <p class="story-foot">登录凭据只保存在这台服务器上</p>
+      </section>
+      <section class="auth-work qr-work" aria-labelledby="link-title">
+        <button id="link-lock" class="btn btn-quiet setup-lock" type="button"><svg class="icon"><use href="#i-lock"></use></svg><span>锁定监控台</span></button>
+        <div class="qr-layout">
+          <div class="qr-heading">
+            <p class="kicker">连接爱家账号</p>
+            <h2 id="link-title">扫描登录二维码</h2>
+            <p class="form-intro">二维码约 10 分钟内有效。在手机上确认后，本页会自动进入监控台。</p>
+          </div>
+          <div class="qr-card">
+            <div class="qr-frame" id="qr-frame">
+              <canvas id="qr-canvas" width="552" height="552" role="img" aria-label="移动爱家登录二维码"></canvas>
+              <div id="qr-skeleton" class="qr-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+              <div id="qr-dim" class="qr-dim" hidden>
+                <svg class="icon"><use href="#i-alert"></use></svg>
+                <strong id="qr-dim-title">二维码已失效</strong>
+                <span>点击下方按钮重新生成</span>
+              </div>
+            </div>
+            <div class="qr-meta">
+              <div class="qr-status-line"><span class="signal-dot" id="qr-dot"></span><span id="qr-status" role="status" aria-live="polite">正在生成二维码…</span></div>
+              <span id="qr-count" class="qr-count"></span>
+            </div>
+            <button id="qr-refresh" class="btn btn-secondary btn-block" type="button"><svg class="icon"><use href="#i-refresh"></use></svg><span class="btn-label">刷新二维码</span></button>
+          </div>
+          <p class="qr-security"><svg class="icon"><use href="#i-shield"></use></svg><span>二维码只用于本次绑定，登录令牌不会发送到浏览器。</span></p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 3 · Camera dashboard -->
+  <div id="app" class="view app-shell" hidden>
+    <header class="topbar glass-bar">
+      <div class="brand topbar-brand">
+        <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 28 28"><rect width="28" height="28" rx="8" fill="currentColor"/><path d="M7.5 10.3A2.2 2.2 0 0 1 9.7 8h6.1a2.2 2.2 0 0 1 2.2 2.3v7.4a2.2 2.2 0 0 1-2.2 2.3H9.7a2.2 2.2 0 0 1-2.2-2.3z" fill="#0F172A"/><path d="M18.8 12l3.4-2v8l-3.4-2z" fill="#0F172A"/><circle cx="11.5" cy="14" r="1.7" fill="#22C55E"/></svg></span>
+        <span class="brand-word">爱家云监控</span>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="topbar-title">监控台</span>
       </div>
+      <nav class="top-actions" aria-label="全局操作">
+        <button id="btn-refresh" class="btn btn-toolbar" type="button"><svg class="icon"><use href="#i-refresh"></use></svg><span class="btn-label">刷新设备</span></button>
+        <button id="btn-lock" class="btn btn-toolbar" type="button"><svg class="icon"><use href="#i-lock"></use></svg><span class="btn-label">锁定</span></button>
+        <button id="btn-logout" class="btn btn-toolbar btn-toolbar-danger" type="button"><svg class="icon"><use href="#i-logout"></use></svg><span class="btn-label">退出爱家账号</span></button>
+        <button id="btn-more" class="btn btn-icon topbar-more" type="button" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="overflow-menu"><svg class="icon"><use href="#i-more"></use></svg></button>
+      </nav>
+      <div id="overflow-menu" class="glass-menu" role="menu" aria-label="更多操作" hidden>
+        <button class="menu-item" role="menuitem" type="button" data-menu-action="refresh"><svg class="icon"><use href="#i-refresh"></use></svg>刷新设备</button>
+        <button class="menu-item" role="menuitem" type="button" data-menu-action="lock"><svg class="icon"><use href="#i-lock"></use></svg>锁定监控台</button>
+        <div class="menu-separator" role="separator"></div>
+        <button class="menu-item menu-item-danger" role="menuitem" type="button" data-menu-action="logout"><svg class="icon"><use href="#i-logout"></use></svg>退出爱家账号</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="摄像头侧栏">
+        <div class="sidebar-head"><span class="sidebar-title">摄像头</span><span id="side-count" class="count-badge">0</span></div>
+        <nav id="channel-nav" class="channel-list" aria-label="摄像头列表"></nav>
+        <div class="sidebar-foot">
+          <p class="kicker">已连接账号</p>
+          <strong id="side-phone">—</strong>
+          <p>服务器保持会话并自动续期</p>
+        </div>
+      </aside>
+
+      <main id="main-content" class="stage" tabindex="-1">
+        <header class="stage-head">
+          <div class="stage-title">
+            <p class="kicker">实时画面</p>
+            <h1>监控</h1>
+            <p class="stage-desc">选择摄像头观看，或同时打开所有在线画面。</p>
+          </div>
+          <div class="stage-side">
+            <dl class="status-strip" aria-label="当前状态">
+              <div class="status-item"><dt>在线</dt><dd><span id="stat-online">0</span><span class="status-total"> / <span id="stat-total">0</span></span></dd></div>
+              <div class="status-item"><dt>正在观看</dt><dd><span id="stat-viewing">0</span></dd></div>
+              <div class="status-item status-updated"><dt>设备状态更新</dt><dd id="last-updated">尚未读取</dd></div>
+            </dl>
+            <div class="stage-actions">
+              <button id="btn-play-all" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-play"></use></svg><span class="btn-label">播放全部在线</span></button>
+              <button id="btn-stop-all" class="btn btn-secondary" type="button"><svg class="icon"><use href="#i-stop"></use></svg><span class="btn-label">停止全部</span></button>
+            </div>
+          </div>
+        </header>
+
+        <div id="mobile-channels" class="mobile-channels" aria-label="快速定位摄像头" hidden></div>
+        <section id="ptz-dock" class="ptz-dock" aria-label="当前摄像头云台控制" hidden>
+          <div class="ptz-copy">
+            <p class="kicker">云台控制</p>
+            <strong id="ptz-name">摄像头</strong>
+            <span>按住方向键，转动当前镜头</span>
+          </div>
+          <div class="dpad" role="group" aria-label="云台方向控制">
+            <button class="dir-up" type="button" data-dir="1" aria-label="镜头上转"><svg class="icon"><use href="#i-chevron"></use></svg></button>
+            <button class="dir-left" type="button" data-dir="3" aria-label="镜头左转"><svg class="icon"><use href="#i-chevron"></use></svg></button>
+            <button class="dir-down" type="button" data-dir="2" aria-label="镜头下转"><svg class="icon"><use href="#i-chevron"></use></svg></button>
+            <button class="dir-right" type="button" data-dir="4" aria-label="镜头右转"><svg class="icon"><use href="#i-chevron"></use></svg></button>
+          </div>
+        </section>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <section id="camera-grid" class="camera-grid" aria-label="摄像头画面" aria-busy="false"></section>
+
+        <section id="empty" class="state-panel empty-state" hidden>
+          <div class="state-icon"><svg class="icon"><use href="#i-camera"></use></svg></div>
+          <h2 id="empty-title">还没有找到摄像头</h2>
+          <p id="empty-text">请确认移动爱家账号下已绑定摄像头，然后重新读取设备。</p>
+          <button id="empty-refresh" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-refresh"></use></svg><span class="btn-label">重新读取设备</span></button>
+        </section>
+      </main>
     </div>
   </div>
 
-  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <!-- Cloud playback: native dialog gives top layer + focus containment. -->
+  <dialog id="playback-dialog" class="glass-dialog playback-dialog" aria-labelledby="pb-title">
+    <div class="dialog-head">
+      <div><p class="kicker">云端录像</p><h2 id="pb-title">云回放</h2></div>
+      <button id="pb-close" class="btn btn-icon dialog-close" type="button" aria-label="关闭回放"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="pb-layout">
+      <aside class="pb-side" aria-label="选择回放日期和片段">
+        <label class="field-label" for="pb-date">录像日期</label>
+        <div class="date-row">
+          <input id="pb-date" class="field-input" type="date">
+          <button id="pb-search" class="btn btn-secondary" type="button"><svg class="icon"><use href="#i-refresh"></use></svg><span class="btn-label">查询</span></button>
+        </div>
+        <div class="pb-list-head"><span id="pb-hint" class="pb-hint" role="status" aria-live="polite">选择日期后查询云录像</span></div>
+        <div id="pb-list" class="pb-list"></div>
+      </aside>
+      <section class="pb-stage" aria-label="回放画面">
+        <div class="pb-viewer">
+          <video id="pb-video" controls playsinline preload="metadata" aria-label="云回放视频"></video>
+          <div id="pb-placeholder" class="pb-placeholder"><svg class="icon"><use href="#i-history"></use></svg><strong>选择一段录像开始回放</strong><span>云回放由爱家云端提供，载入需要几秒。</span></div>
+          <div id="pb-loading" class="pb-loading" hidden><span class="spinner" aria-hidden="true"></span><p>正在载入回放…</p></div>
+        </div>
+        <div class="pb-caption"><span id="pb-status" role="status" aria-live="polite">等待选择录像片段</span><button id="pb-stop" class="btn btn-secondary btn-small" type="button" hidden><svg class="icon"><use href="#i-stop"></use></svg><span class="btn-label">停止回放</span></button></div>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Destructive confirmation: custom alert dialog, Cancel receives initial focus. -->
+  <dialog id="confirm-dialog" class="glass-dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+    <div class="confirm-icon" aria-hidden="true"><svg class="icon"><use href="#i-alert"></use></svg></div>
+    <h2 id="confirm-title">退出爱家账号？</h2>
+    <p id="confirm-desc">服务器将删除保存的登录凭据，正在观看的直播会立即停止。下次使用需要重新扫码。</p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="confirm-accept" class="btn btn-danger" type="button"><span class="btn-label">退出并清除凭据</span></button>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toast-region" role="region" aria-label="通知" aria-live="polite"></div>
+
   <script src="/static/vendor/hls.min.js" defer></script>
   <script src="/static/vendor/qrcode.min.js" defer></script>
   <script src="/static/app.js" defer></script>

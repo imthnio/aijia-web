@@ -14,8 +14,21 @@
 - **网页直接看直播**：服务端向官方接口获取临时视频流，用 FFmpeg 转成浏览器通用的 H.264/AAC HLS，Chrome、Edge、Firefox、Safari 都能播放。
 - **多路同屏**：自动播放第一台在线摄像头，其余点一下就能看；“全部播放”可把在线设备一起打开。
 - **云回放**：按日期查询云端录像片段，点击任意一段直接在网页里回放。
-- **云台控制**：支持云台的机型会显示方向键盘，按住即可转动镜头。
+- **云台控制**：当前观看的机型支持云台时，画面上方会出现独立控制坞，按住方向键即可转动镜头，也支持键盘 Enter/Space。
 - **为公网部署做了防护**：独立访问密码、HttpOnly + SameSite 会话 Cookie、CSRF 校验、登录限速、CSP、随机视频流地址；上游 Token 永远不下发到浏览器。
+
+## 界面：Quiet Signal
+
+UI v2 从零重写，设计系统不是凭感觉搭配：用 **UI/UX Pro Max** 检索并持久化 `Minimalism & Swiss Style`、Smart Home/IoT 调色板与 Plus Jakarta Sans；用 **Liquid Glass 文档**划定材质边界——只有浮动顶栏、回放/确认弹窗、Toast 和移动端菜单使用克制的 CSS 玻璃，视频、卡片、侧栏、表单全部保持实底；再用 **Apple Design** 的可访问性、布局、反馈与 Liquid Glass 审查清单逐轮挑刺返工。
+
+- 自动跟随系统浅色/深色，不提供多余的主题开关。
+- 唯一强调色是“信号绿”：只有真正开始播放才显示 LIVE，缓冲时明确显示“缓冲中”，不伪造实时状态。
+- 所有可见按钮、方向键、输入与关闭控件至少 44px；键盘焦点清晰可见；退出账号使用带焦点陷阱的确认对话框。
+- 支持 `prefers-reduced-motion`（不自动起播，取消脉冲/骨架移动）、`prefers-reduced-transparency`（玻璃降级实底）、`prefers-contrast: more` 与不支持 `backdrop-filter` 的浏览器。
+
+![深色监控台](docs/screenshots/dashboard-dark.png)
+
+完整的契约盘点、设计令牌、Liquid Glass 边界、模块映射、Apple 挑刺返工与浏览器实测见 [docs/UI_REDESIGN.md](docs/UI_REDESIGN.md)。
 
 ## 它是怎么工作的
 
@@ -151,6 +164,8 @@ AIJIA_WEB_PASSWORD='换成你的长随机密码' python3 server.py
 - h5player `thirdLogin` 使用无效探测 Token 得到业务层 `invalid token`，说明 h5 MD5 签名与旋转编码被网关接受。
 - FFmpeg 4.4：把合成的 H.265 MPEG-TS 测试流成功实时转成 H.264/AAC HLS；VOD 回放转码正常写出 `EXT-X-ENDLIST`。
 - Playwright（Chromium headless）：真实加载页面与 CSP，无 console 错误；模拟已登录账号后，两路直播同时播放（1280×720）、云台按钮、云回放列表与播放均正常；390px 手机视口无横向溢出。
+
+UI v2 的补充实测：1440×1000、820×1100、390×844、375×667 浅深色均渲染通过；两路 HLS 同时播放、PTZ 键盘与指针、桌面/平板/手机云回放、确认对话框、移动菜单、加载骨架、空态、502、流启动失败、二维码过期恢复、减少动态/透明度/增强对比度均通过；axe-core 4.10.2 在 7 个状态 0 violations；Apple `contrast.mjs` 计算的 57 组文字/背景（含玻璃最坏透底）全部 ≥4.5:1。明细与截图见 [docs/UI_REDESIGN.md](docs/UI_REDESIGN.md)。
 
 **未能在本机替你完成的验证**：真实爱家账号的扫码确认需要你的手机，因此设备列表、真实直播地址、真实云录像与云台转动尚未用真实账号逐项实测。它们的接口路径、参数、签名和请求头按公开逆向资料及 10.13.0 客户端行为实现，错误会在页面明确提示。若你的账号/机型返回字段不同，欢迎带脱敏日志提 Issue。
 
