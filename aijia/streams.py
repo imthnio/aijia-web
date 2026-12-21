@@ -1,0 +1,237 @@
+"""FFmpeg-backed HLS stream manager.
+
+AiJia live addresses are continuous MPEG-TS (often HEVC) which browsers cannot
+play directly. Each active view is transcoded to H.264/AAC HLS and served from
+an unguessable, authenticated, same-origin URL.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+from .client import AijiaError
+from .sign import UA
+
+STREAM_ID_RE = re.compile(r"^[a-f0-9]{24}$")
+SEGMENT_RE = re.compile(r"^seg_\d{6}\.ts$")
+
+
+class StreamError(Exception):
+    pass
+
+
+def find_ffmpeg() -> str | None:
+    configured = os.environ.get("FFMPEG_BIN")
+    if configured:
+        return configured if os.path.isfile(configured) and os.access(configured, os.X_OK) else None
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # optional local development convenience
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+class Stream:
+    def __init__(self, stream_id, device_id, kind, directory, proc, log_handle, log_path, referer):
+        self.id = stream_id
+        self.device_id = device_id
+        self.kind = kind
+        self.directory = directory
+        self.proc = proc
+        self.log_handle = log_handle
+        self.log_path = log_path
+        self.referer = referer
+        self.created = time.time()
+        self.last_access = self.created
+
+
+class StreamManager:
+    def __init__(self, data_dir: str, account):
+        self.account = account
+        self.root = os.path.join(data_dir, "streams")
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        self.lock = threading.RLock()
+        self.streams: dict[str, Stream] = {}
+        self.live: dict[str, str] = {}
+        self.ffmpeg = find_ffmpeg()
+        self.live_idle = float(os.environ.get("AIJIA_LIVE_IDLE", "90"))
+        self.playback_idle = float(os.environ.get("AIJIA_PLAYBACK_IDLE", "900"))
+        self.closed = threading.Event()
+        self._cleanup_stale()
+        threading.Thread(target=self._reaper, name="stream-reaper", daemon=True).start()
+
+    def _cleanup_stale(self) -> None:
+        try:
+            for name in os.listdir(self.root):
+                path = os.path.join(self.root, name)
+                if os.path.isdir(path) and STREAM_ID_RE.match(name):
+                    shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+    def available(self) -> bool:
+        return bool(self.ffmpeg)
+
+    def _build_command(self, st_dir: str, source_url: str, kind: str, referer: str) -> list[str]:
+        playlist = os.path.join(st_dir, "index.m3u8")
+        segments = os.path.join(st_dir, "seg_%06d.ts")
+        is_http = source_url.startswith("http://") or source_url.startswith("https://")
+        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin", "-y"]
+        if is_http:
+            cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"]
+        cmd += ["-rw_timeout", "15000000", "-thread_queue_size", "512"]
+        if is_http:
+            cmd += [
+                "-user_agent", UA,
+                "-referer", referer,
+                "-headers", "Origin: https://video.komect.com\r\nAccept: */*\r\nAccept-Language: zh-CN,zh;q=0.9\r\n",
+            ]
+        cmd += ["-analyzeduration", "5000000", "-probesize", "5000000", "-i", source_url]
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
+        width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
+        fps = os.environ.get("AIJIA_FPS", "15")
+        bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
+        cmd += [
+            "-vf", "scale=%s:-2" % width,
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-profile:v", "main", "-pix_fmt", "yuv420p",
+            "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
+            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+            "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1",
+            "-max_muxing_queue_size", "1024",
+            "-fflags", "+genpts+discardcorrupt", "-avoid_negative_ts", "make_zero",
+            "-f", "hls", "-hls_time", "2", "-hls_segment_filename", segments,
+        ]
+        if kind == "live":
+            cmd += [
+                "-hls_list_size", "8", "-hls_flags",
+                "delete_segments+independent_segments+temp_file+omit_endlist", playlist,
+            ]
+        else:
+            cmd += ["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "delete_segments+independent_segments+temp_file", playlist]
+        return cmd
+
+    def start(self, device_id: str, source_url: str, kind: str, referer: str, dev: dict | None = None) -> Stream:
+        if not self.available():
+            raise StreamError("服务器未安装 FFmpeg，无法转码视频流")
+        if not (source_url.startswith("http://") or source_url.startswith("https://")):
+            raise StreamError("上游返回了不受支持的视频地址")
+        with self.lock:
+            if kind == "live":
+                old_id = self.live.get(device_id)
+                if old_id and old_id in self.streams:
+                    existing = self.streams[old_id]
+                    if existing.proc.poll() is None:
+                        existing.last_access = time.time()
+                        return existing
+                    self._stop_locked(old_id)
+            stream_id = secrets.token_hex(12)
+            directory = os.path.join(self.root, stream_id)
+            os.makedirs(directory, mode=0o700, exist_ok=False)
+            log_path = os.path.join(directory, "ffmpeg.log")
+            log_handle = open(log_path, "wb")
+            cmd = self._build_command(directory, source_url, kind, referer)
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_handle,
+                    cwd=directory, start_new_session=True, close_fds=True,
+                )
+            except OSError as exc:
+                log_handle.close()
+                shutil.rmtree(directory, ignore_errors=True)
+                raise StreamError("无法启动 FFmpeg：%s" % exc)
+            stream = Stream(stream_id, device_id, kind, directory, proc, log_handle, log_path, referer)
+            self.streams[stream_id] = stream
+            if kind == "live":
+                self.live[device_id] = stream_id
+        if kind == "live" and dev is not None:
+            threading.Thread(target=self._keepalive_loop, args=(stream, dev), name="keepalive-" + stream_id[:6], daemon=True).start()
+        return stream
+
+    def _keepalive_loop(self, stream: Stream, dev: dict) -> None:
+        try:
+            self.account.keep_alive(dev)
+        except Exception:
+            pass
+        while not self.closed.wait(25):
+            if stream.proc.poll() is not None or stream.id not in self.streams:
+                return
+            try:
+                self.account.keep_alive(dev)
+            except Exception:
+                pass
+
+    def get(self, stream_id: str) -> Stream | None:
+        with self.lock:
+            return self.streams.get(stream_id)
+
+    def touch(self, stream: Stream) -> None:
+        stream.last_access = time.time()
+
+    def public_status(self, stream: Stream) -> dict:
+        code = stream.proc.poll()
+        playlist = os.path.exists(os.path.join(stream.directory, "index.m3u8"))
+        if code is None:
+            state = "running" if playlist else "starting"
+        elif code == 0 and playlist:
+            state = "ended" if stream.kind == "playback" else "error"
+        else:
+            state = "error"
+        return {"id": stream.id, "state": state, "kind": stream.kind, "device_id": stream.device_id, "hls": "/streams/%s/index.m3u8" % stream.id}
+
+    def stop(self, stream_id: str) -> bool:
+        with self.lock:
+            return self._stop_locked(stream_id)
+
+    def _stop_locked(self, stream_id: str) -> bool:
+        stream = self.streams.pop(stream_id, None)
+        if stream is None:
+            return False
+        if self.live.get(stream.device_id) == stream_id:
+            self.live.pop(stream.device_id, None)
+        try:
+            if stream.proc.poll() is None:
+                try:
+                    os.killpg(stream.proc.pid, signal.SIGTERM)
+                except OSError:
+                    stream.proc.terminate()
+                try:
+                    stream.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(stream.proc.pid, signal.SIGKILL)
+                    except OSError:
+                        stream.proc.kill()
+                    stream.proc.wait(timeout=2)
+        except Exception:
+            pass
+        try:
+            stream.log_handle.close()
+        except Exception:
+            pass
+        shutil.rmtree(stream.directory, ignore_errors=True)
+        return True
+
+    def stop_all(self) -> None:
+        with self.lock:
+            for stream_id in list(self.streams):
+                self._stop_locked(stream_id)
+
+    def _reaper(self) -> None:
+        while not self.closed.wait(10):
+            now = time.time()
+            with self.lock:
+                for stream_id, stream in list(self.streams.items()):
+                    idle = self.live_idle if stream.kind == "live" else self.playback_idle
+                    if now - stream.last_access > idle:
+                        self._stop_locked(stream_id)

@@ -1,0 +1,25 @@
+services:
+  aijia-web:
+    build: .
+    image: aijia-web:latest
+    container_name: aijia-web
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${AIJIA_BIND:-127.0.0.1}:8787:8787"
+    environment:
+      AIJIA_WEB_PASSWORD: "${AIJIA_WEB_PASSWORD:?请在 .env 中设置 AIJIA_WEB_PASSWORD}"
+      AIJIA_COOKIE_SECURE: "${AIJIA_COOKIE_SECURE:-0}"
+      AIJIA_MAX_WIDTH: "${AIJIA_MAX_WIDTH:-1280}"
+      AIJIA_FPS: "${AIJIA_FPS:-15}"
+      AIJIA_VIDEO_BITRATE: "${AIJIA_VIDEO_BITRATE:-1600k}"
+      TZ: Asia/Shanghai
+    volumes:
+      - aijia_data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  aijia_data:

@@ -1,0 +1,26 @@
+[Unit]
+Description=Aijia Web self-hosted camera dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aijia
+Group=aijia
+WorkingDirectory=/opt/aijia-web
+Environment=AIJIA_HOST=127.0.0.1
+Environment=AIJIA_PORT=8787
+Environment=AIJIA_DATA_DIR=/var/lib/aijia-web
+Environment=AIJIA_COOKIE_SECURE=1
+EnvironmentFile=/etc/aijia-web.env
+ExecStart=/usr/bin/python3 /opt/aijia-web/server.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/aijia-web
+
+[Install]
+WantedBy=multi-user.target

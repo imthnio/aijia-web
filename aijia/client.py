@@ -1,0 +1,402 @@
+"""HTTP client for the YDKJ (云看家) service behind 移动爱家."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from . import sign
+
+
+class AijiaError(Exception):
+    def __init__(self, message: str, code: str = "", http_status: int = 0):
+        super().__init__(message)
+        self.message = message
+        self.code = str(code)
+        self.http_status = http_status
+
+
+def _compact(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _form(data: dict) -> bytes:
+    return "&".join(
+        urllib.parse.quote_plus(str(k)) + "=" + urllib.parse.quote_plus(str(v))
+        for k, v in data.items()
+    ).encode("utf-8")
+
+
+def _normalize_ms(value) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return 0
+    if number <= 0:
+        return 0
+    return number * 1000 if number < 99_999_999_999 else number
+
+
+class YdkjClient:
+    def __init__(self, device_id: str | None = None):
+        self.device_id = device_id or uuid.uuid4().hex
+
+    # ------------------------------------------------------------------ HTTP
+    def _http(
+        self,
+        method: str,
+        url: str,
+        headers: dict | None = None,
+        body: bytes | None = None,
+        timeout: float = 25,
+        parse: bool = True,
+    ) -> dict:
+        request = urllib.request.Request(url, data=body, method=method)
+        for key, value in (headers or {}).items():
+            request.add_header(key, value)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+                if response.headers.get("Content-Encoding", "").lower().find("gzip") >= 0:
+                    raw = gzip.decompress(raw)
+                text = raw.decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            try:
+                text = exc.read().decode("utf-8", "replace")
+            except Exception:
+                text = ""
+            raise AijiaError("上游服务返回 HTTP %s" % exc.code, http_status=exc.code) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise AijiaError("连接爱家服务失败：%s" % reason) from None
+        if not parse:
+            return text
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise AijiaError("上游返回了非 JSON 响应", code="bad_response") from None
+        if not isinstance(data, dict):
+            raise AijiaError("上游响应格式异常", code="bad_response")
+        return data
+
+    def _base_headers(self) -> dict:
+        return {
+            "Accept": "application/json, text/plain, */*",
+            "appname": "ydkj",
+            "AppName": "ydkj",
+            "version": "1.8.0",
+            "Version": "1.8.0",
+            "appversion": "8.0.0",
+            "AppVersion": "8.0.0",
+            "devicetype": "WEB",
+            "DeviceType": "WEB",
+            "deviceid": self.device_id,
+            "User-Agent": sign.UA,
+            "Origin": sign.VSS_BASE,
+            "Referer": sign.VSS_BASE + "/ydkj/",
+        }
+
+    # ------------------------------------------------------------- VSS gateway
+    def _vss_post(self, path: str, body: dict, auth_token: str | None = None) -> dict:
+        timestamp = str(int(time.time() * 1000))
+        nonce = sign.nonce6()
+        content = _compact(body)
+        signed = {
+            "timestamp": timestamp,
+            "nonce": nonce,
+            "tenantCode": sign.VSS_TENANT,
+            "appKey": sign.VSS_APPKEY,
+            "deviceId": self.device_id,
+            "deviceType": "WEB",
+        }
+        if auth_token is not None:
+            signed["authorizationToken"] = auth_token
+        signed["content"] = content
+        vss_signature = sign.vss_sign("POST", signed)
+        headers = self._base_headers()
+        headers.update(
+            {
+                "Content-Type": "application/json",
+                "vss-app-key": sign.VSS_APPKEY,
+                "vss-device-id": self.device_id,
+                "vss-device-type": "WEB",
+                "vss-tenant-code": sign.VSS_TENANT,
+                "vss-timestamp": timestamp,
+                "vss-nonce": nonce,
+                "vss-sign": vss_signature,
+            }
+        )
+        if auth_token is not None:
+            headers["AuthorizationToken"] = auth_token
+            headers["authorizationtoken"] = auth_token
+            headers["vss-authorization-token"] = auth_token
+        return self._http(
+            "POST", sign.VSS_BASE + path, headers, content.encode("utf-8")
+        )
+
+    # -------------------------------------------------------------- h5player
+    def _h5_post(self, path: str, params: dict) -> dict:
+        values = dict(params)
+        values["_timestamp"] = int(time.time() * 1000)
+        values["signature"] = sign.h5_sign(values)
+        encoded = sign.h5_encode(_compact(values))
+        body = ("_paramStr_=" + urllib.parse.quote_plus(encoded, safe="")).encode("ascii")
+        headers = {
+            "User-Agent": sign.UA,
+            "Origin": sign.VSS_BASE,
+            "Referer": sign.VSS_BASE + "/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        raw = self._http("POST", sign.H5_BASE + path, headers, body, parse=False).strip()
+        # The gateway returns a rotated/encoded JSON string, occasionally plain JSON.
+        data = None
+        try:
+            data = json.loads(sign.h5_decode(raw))
+        except Exception:
+            try:
+                data = json.loads(raw)
+            except Exception:
+                data = None
+        if not isinstance(data, dict):
+            raise AijiaError("h5player 响应格式异常", code="bad_response")
+        return data
+
+    # -------------------------------------------------------------- web POST
+    def _web_post(self, path: str, data: dict, token: str) -> dict:
+        query = sign.web_sign_q(data, path)
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "AppName": "ydkj",
+            "DeviceId": str(uuid.uuid4()),
+            "Version": "1.0.0",
+            "DeviceType": "WEB",
+            "AuthorizationToken": token,
+            "Origin": sign.VSS_BASE,
+            "Referer": sign.VSS_BASE + "/ydkj/",
+        }
+        return self._http("POST", sign.VSS_BASE + path + "?" + query, headers, _form(data))
+
+    # ---------------------------------------------------------------- login
+    def query_qrcode(self) -> dict:
+        body = {
+            "clientId": "YDKJ-WEB",
+            "packageName": "com.cmcc.ydkj.web",
+            "deviceUuid": self.device_id,
+        }
+        data = self._vss_post("/vss/biz/gateway/auth/login/queryLgToken", body)
+        if data.get("code") != 0 or not isinstance(data.get("data"), str):
+            raise AijiaError("获取登录二维码失败：%s" % (data.get("msg") or "未知错误"), code=str(data.get("code", "")))
+        qr_url = data["data"]
+        if "token=" not in qr_url:
+            raise AijiaError("登录二维码地址缺少 token")
+        token = qr_url.split("token=", 1)[1].split("&", 1)[0]
+        if not token:
+            raise AijiaError("登录二维码地址缺少 token")
+        return {"qr_url": qr_url, "qr_token": token}
+
+    def poll_login(self, qr_token: str) -> dict:
+        try:
+            data = self._vss_post(
+                "/vss/biz/gateway/auth/login/authByLgToken",
+                {"token": qr_token, "deviceUuid": self.device_id},
+            )
+        except AijiaError as exc:
+            return {"state": "waiting", "message": exc.message}
+        if data.get("code") == 0 and isinstance(data.get("data"), dict):
+            payload = data["data"]
+            token = str(payload.get("token") or "")
+            phone = str(payload.get("phone") or "")
+            if token and phone:
+                return {
+                    "state": "success",
+                    "phone": phone,
+                    "vss_token": token,
+                    "vss_expire": _normalize_ms(payload.get("expired") or payload.get("expireDate")),
+                }
+            return {"state": "waiting", "message": "已在手机确认，正在完成登录…"}
+        message = str(data.get("msg") or data.get("message") or "等待扫码")
+        if any(word in message for word in ("二维码", "失效", "过期")):
+            return {"state": "expired", "message": message}
+        if str(data.get("code")) == "202006":
+            message = "等待手机扫码确认"
+        return {"state": "waiting", "message": message}
+
+    def third_login(self, phone: str, vss_token: str) -> dict:
+        extra = _compact(
+            {
+                "token": vss_token,
+                "phone": phone,
+                "deviceType": "WEB",
+                "deviceId": self.device_id,
+                "appName": "ydkj",
+                "version": "1.0.0",
+            }
+        )
+        params = {
+            "productKey": sign.PRODUCT_KEY,
+            "account": phone,
+            "loginType": "BiFang",
+            "extra": extra,
+        }
+        data = self._h5_post("/h5player/api/open/cloud/thirdLogin", params)
+        if str(data.get("code")) != "200" or not isinstance(data.get("data"), dict):
+            raise AijiaError("换取播放令牌失败：%s" % (data.get("msg") or data.get("message") or data.get("code")))
+        return data["data"]
+
+    def refresh_vss_token(self, phone: str, refresh_token: str, vss_token: str) -> dict:
+        data = self._web_post(
+            "/user/login/refreshToken",
+            {"phone": phone, "refreshToken": refresh_token},
+            vss_token,
+        )
+        if str(data.get("code")) not in ("0", "1008"):
+            raise AijiaError("续期登录令牌失败：%s" % (data.get("msg") or data.get("message") or data.get("code")))
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        if not payload.get("token"):
+            raise AijiaError("续期响应缺少 token")
+        return payload
+
+    # --------------------------------------------------------------- devices
+    def get_devices(self, phone: str, vss_token: str) -> list[dict]:
+        path = "/camera/core/api/bind/queryList"
+        query = sign.biz_query({"user_id": phone, "page": 0, "number": 200}, path)
+        headers = self._base_headers()
+        headers.update(
+            {
+                "cache-control": "no-cache",
+                "pragma": "no-cache",
+                "expires": "-1",
+                "authorizationtoken": vss_token,
+                "AuthorizationToken": vss_token,
+            }
+        )
+        data = self._http("GET", sign.VSS_BASE + path + "?" + query, headers)
+        if data.get("code") != 0:
+            raise AijiaError("获取设备列表失败：%s" % (data.get("msg") or data.get("message") or "未知错误"), code=str(data.get("code", "")))
+        devices = []
+        for raw in data.get("data") or []:
+            if not isinstance(raw, dict) or not raw.get("mac_id"):
+                continue
+            ptz = False
+            for item in raw.get("functionConfig") or []:
+                if isinstance(item, dict) and str(item.get("functionId")) == "1" and str(item.get("switchKey", "")).lower() == "on":
+                    ptz = True
+                    break
+            devices.append(
+                {
+                    "mac_id": str(raw["mac_id"]),
+                    "name": str(raw.get("mac_name") or raw["mac_id"]),
+                    "model": str(raw.get("mac_model") or raw.get("mac_type") or "智能摄像头"),
+                    "cloud_status": raw.get("cloud_status", 0),
+                    "jwtoken": str(raw.get("jwtoken") or ""),
+                    "base_url": str(raw.get("baseUrl") or ""),
+                    "support_ptz": ptz,
+                }
+            )
+        return devices
+
+    # ----------------------------------------------------------------- live
+    @staticmethod
+    def _device_headers(dev: dict) -> dict:
+        return {
+            "AuthorizationJwtoken": dev["jwtoken"],
+            "authorizationjwtoken": dev["jwtoken"],
+            "Accept": "application/json",
+            "User-Agent": sign.UA,
+            "Referer": "https://video.komect.com/",
+        }
+
+    def get_live_data(self, dev: dict) -> dict:
+        if not dev.get("jwtoken") or not dev.get("base_url"):
+            raise AijiaError("设备直播凭证尚未下发，请先在手机 App 中停止观看后重试", code="no_device_session")
+        path = "/dcs/device/getLiveAddress"
+        url = sign.pc_signed_url(dev["base_url"], path, {"macId": dev["mac_id"]})
+        data = self._http("GET", url, self._device_headers(dev))
+        if str(data.get("code", "0")) not in ("0", "200") or data.get("data") is None:
+            raise AijiaError("获取直播地址失败：%s" % (data.get("msg") or data.get("message") or data.get("code")), code=str(data.get("code", "")))
+        return data["data"] if isinstance(data["data"], dict) else data
+
+    def keep_alive(self, dev: dict) -> dict:
+        if not dev.get("jwtoken") or not dev.get("base_url"):
+            raise AijiaError("设备凭证不可用", code="no_device_session")
+        path = "/dcs/device/keepLiveAddress"
+        url = sign.pc_signed_url(dev["base_url"], path, {"macId": dev["mac_id"]})
+        headers = self._device_headers(dev)
+        headers["Content-Type"] = "application/json"
+        return self._http("POST", url, headers, b"", timeout=10)
+
+    # ------------------------------------------------------------- playback
+    def get_playback_channels(self, mac_id: str, start_sec: int, end_sec: int, vss_token: str) -> list[dict]:
+        data = self._vss_post(
+            "/vss/biz/gateway/camera_stream/appapi/playback/getLiveChannel",
+            {"macId": mac_id, "startTime": int(start_sec), "endTime": int(end_sec)},
+            vss_token,
+        )
+        if data.get("code") != 0:
+            raise AijiaError("查询云回放失败：%s" % (data.get("msg") or data.get("message") or "未知错误"), code=str(data.get("code", "")))
+        out = []
+        for item in data.get("data") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                start = int(item.get("start_time") or 0)
+                end = int(item.get("end_time") or 0)
+            except (TypeError, ValueError):
+                continue
+            if end > start:
+                out.append({"start": start, "end": end})
+        out.sort(key=lambda item: item["start"])
+        return out
+
+    def create_playback(self, mac_id: str, start_ms: int, end_ms: int, vss_token: str) -> str:
+        data = self._vss_post(
+            "/vss/biz/gateway/camera_stream/appapi/playback/createPlayback",
+            {"macId": mac_id, "startTime": int(start_ms), "endTime": int(end_ms)},
+            vss_token,
+        )
+        if data.get("code") != 0:
+            raise AijiaError("创建云回放失败：%s" % (data.get("msg") or data.get("message") or "未知错误"), code=str(data.get("code", "")))
+        payload = data.get("data")
+        url = payload.get("url") if isinstance(payload, dict) else payload if isinstance(payload, str) else ""
+        if not url:
+            raise AijiaError("云回放未返回视频地址", code="bad_response")
+        return str(url)
+
+    # ------------------------------------------------------------------ PTZ
+    def ptz_control(self, dev: dict, direction: int, action: str, sd_token: str, phone: str, ctrl_type: int = 0) -> dict:
+        if not dev.get("base_url") or not dev.get("jwtoken"):
+            raise AijiaError("云台控制凭证不可用，请重新进入监控页", code="no_device_session")
+        path = "/dcs/device/ptzControl"
+        query = sign.web_signed_query(
+            {"action": action, "ctrlType": ctrl_type, "direction": direction, "macId": dev["mac_id"]},
+            path,
+        )
+        headers = {
+            "AuthorizationJwtoken": dev["jwtoken"],
+            "authorizationjwtoken": dev["jwtoken"],
+            "macId": dev["mac_id"],
+            "AppName": "hejiaqin",
+            "DeviceId": self.device_id,
+            "Version": "6.11.1",
+            "DeviceType": "ANDROID",
+            "appVersion": "10.13.0",
+            "PhoneNum": phone,
+            "OsType": "14",
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip",
+            "Connection": "Keep-Alive",
+            "User-Agent": "okhttp/4.11.0",
+        }
+        if sd_token:
+            headers["AuthorizationToken"] = sd_token
+            headers["authorizationtoken"] = sd_token
+        data = self._http("GET", dev["base_url"].rstrip("/") + path + "?" + query, headers, timeout=4)
+        code = str(data.get("code", ""))
+        if code not in ("0", "200"):
+            raise AijiaError("云台指令被拒绝：%s" % (data.get("message") or data.get("msg") or code), code=code)
+        return data

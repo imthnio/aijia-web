@@ -1,0 +1,6 @@
+# 把 cam.example.com 换成你自己的域名，DNS A/AAAA 记录指向服务器。
+# Caddy 会自动申请并续期 HTTPS 证书。
+cam.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8787
+}

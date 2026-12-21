@@ -1,0 +1,2 @@
+# Runtime: Python 3.9+ standard library only. No pip packages required.
+# System dependency: ffmpeg (with libx264 + aac) for live/playback transcoding.
