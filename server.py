@@ -517,8 +517,14 @@ class Handler(BaseHTTPRequestHandler):
                 url = _extract_live_url(data)
                 if not url:
                     raise AijiaError("接口未返回可播放的直播地址", code="no_stream_url")
-                referer = "https://video.komect.com/ydkj/live?deviceId=%s&isV2Device=1" % urllib.parse.quote(device_id, safe="")
-                stream = app.streams.start(device_id, url, "live", referer, dev)
+                is_v2 = dev.get("is_v2", True)
+                referer = (
+                    "https://video.komect.com/ydkj/live?deviceId=%s&isV2Device=1" % urllib.parse.quote(device_id, safe="")
+                    if is_v2
+                    else "https://video.komect.com/ydkj/live?deviceId=%s" % urllib.parse.quote(device_id, safe="")
+                )
+                source_format = str(data.get("stream_format") or "auto")
+                stream = app.streams.start(device_id, url, "live", referer, dev, source_format=source_format)
                 self._send_json(200, app.streams.public_status(stream))
                 return
             if action == "playback" and method == "GET":
@@ -537,8 +543,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("回放时间段无效")
                 if seg_start <= 0 or seg_end <= seg_start or seg_end - seg_start > 6 * 3600:
                     raise ValueError("回放时间段无效")
-                url = app.account.create_playback(device_id, max(0, seg_start - 2) * 1000, (seg_end + 2) * 1000)
-                stream = app.streams.start(device_id, url, "playback", "https://video.komect.com/ydkj/backPlay")
+                pb = app.account.create_playback(device_id, max(0, seg_start - 2) * 1000, (seg_end + 2) * 1000)
+                if isinstance(pb, dict):
+                    url, source_format = str(pb.get("url") or ""), str(pb.get("stream_format") or "auto")
+                else:
+                    url, source_format = str(pb), "auto"
+                stream = app.streams.start(device_id, url, "playback", "https://video.komect.com/ydkj/backPlay", source_format=source_format)
                 self._send_json(200, app.streams.public_status(stream))
                 return
             if action == "ptz" and method == "POST":
@@ -602,8 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = handle.read()
         except OSError:
             if filename == "index.m3u8":
-                code = stream.proc.poll()
-                if code is not None:
+                code = stream.proc.poll() if stream.proc is not None else None
+                if getattr(stream, "failed", False) or code is not None:
                     self._error(502, "视频流启动失败，请检查摄像头是否在线或稍后重试", "ffmpeg_failed")
                 else:
                     self._error(404, "视频流正在启动", "starting")

@@ -170,16 +170,46 @@ class AccountManager:
         with self.lock:
             if not self.creds:
                 raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
-            phone, vss = self.creds["phone"], self.creds["vss_token"]
+            phone, vss, sd = self.creds["phone"], self.creds["vss_token"], self.creds.get("sd_token", "")
+        v2_devices: list[dict] = []
+        v1_devices: list[dict] = []
+        v2_err: AijiaError | None = None
+        v1_err: AijiaError | None = None
         try:
-            devices = self.client.get_devices(phone, vss)
+            v2_devices = self.client.get_devices(phone, vss)
         except AijiaError as exc:
-            if not self._looks_like_auth_error(exc):
-                raise
-            self._force_refresh()
-            with self.lock:
-                phone, vss = self.creds["phone"], self.creds["vss_token"]
-            devices = self.client.get_devices(phone, vss)
+            if self._looks_like_auth_error(exc):
+                try:
+                    self._force_refresh()
+                    with self.lock:
+                        phone, vss, sd = self.creds["phone"], self.creds["vss_token"], self.creds.get("sd_token", "")
+                    v2_devices = self.client.get_devices(phone, vss)
+                except AijiaError as retry_exc:
+                    v2_err = retry_exc
+            else:
+                v2_err = exc
+        if sd:
+            try:
+                v1_devices = self.client.get_v1_devices(sd)
+            except AijiaError as exc:
+                if self._looks_like_auth_error(exc):
+                    try:
+                        self._refresh_sd(force=True)
+                        with self.lock:
+                            sd = self.creds.get("sd_token", "") if self.creds else ""
+                        v1_devices = self.client.get_v1_devices(sd)
+                    except AijiaError as retry_exc:
+                        v1_err = retry_exc
+                else:
+                    v1_err = exc
+        if v2_err and (v1_err or not sd):
+            raise v2_err
+        seen = {item["mac_id"] for item in v2_devices}
+        devices = list(v2_devices)
+        for item in v1_devices:
+            if item["mac_id"] not in seen:
+                devices.append(item)
+                seen.add(item["mac_id"])
         with self.lock:
             self.devices = devices
         return devices
@@ -197,6 +227,21 @@ class AccountManager:
 
     def get_live_data(self, device_id: str) -> tuple[dict, dict]:
         dev = self._device(device_id)
+        if not dev.get("is_v2", True):
+            self._ensure_valid()
+            with self.lock:
+                if not self.creds:
+                    raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
+                sd = self.creds.get("sd_token", "")
+            try:
+                return dev, self.client.get_v1_live_data(dev, sd)
+            except AijiaError as exc:
+                if not self._looks_like_auth_error(exc):
+                    raise
+                self._force_refresh()
+                with self.lock:
+                    sd = self.creds.get("sd_token", "") if self.creds else ""
+                return dev, self.client.get_v1_live_data(dev, sd)
         try:
             return dev, self.client.get_live_data(dev)
         except AijiaError as exc:
@@ -210,14 +255,27 @@ class AccountManager:
             return dev, self.client.get_live_data(dev)
 
     def keep_alive(self, dev: dict) -> dict:
+        if not dev.get("is_v2", True):
+            return {}
         return self.client.keep_alive(dev)
 
     def playback_channels(self, device_id: str, start_sec: int, end_sec: int) -> list[dict]:
         self._ensure_valid()
+        dev = self._device(device_id)
         with self.lock:
             if not self.creds:
                 raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
-            phone, vss = self.creds["phone"], self.creds["vss_token"]
+            vss, sd = self.creds["vss_token"], self.creds.get("sd_token", "")
+        if not dev.get("is_v2", True):
+            try:
+                return self.client.get_v1_playback_channels(dev, start_sec, end_sec, sd)
+            except AijiaError as exc:
+                if not self._looks_like_auth_error(exc):
+                    raise
+                self._force_refresh()
+                with self.lock:
+                    sd = self.creds.get("sd_token", "") if self.creds else ""
+                return self.client.get_v1_playback_channels(dev, start_sec, end_sec, sd)
         try:
             return self.client.get_playback_channels(device_id, start_sec, end_sec, vss)
         except AijiaError as exc:
@@ -228,24 +286,37 @@ class AccountManager:
                 vss = self.creds["vss_token"]
             return self.client.get_playback_channels(device_id, start_sec, end_sec, vss)
 
-    def create_playback(self, device_id: str, start_ms: int, end_ms: int) -> str:
+    def create_playback(self, device_id: str, start_ms: int, end_ms: int) -> dict:
         self._ensure_valid()
+        dev = self._device(device_id)
         with self.lock:
             if not self.creds:
                 raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
-            vss = self.creds["vss_token"]
+            vss, sd = self.creds["vss_token"], self.creds.get("sd_token", "")
+        if not dev.get("is_v2", True):
+            try:
+                return self.client.create_v1_playback(dev, start_ms, end_ms, sd)
+            except AijiaError as exc:
+                if not self._looks_like_auth_error(exc):
+                    raise
+                self._force_refresh()
+                with self.lock:
+                    sd = self.creds.get("sd_token", "") if self.creds else ""
+                return self.client.create_v1_playback(dev, start_ms, end_ms, sd)
         try:
-            return self.client.create_playback(device_id, start_ms, end_ms, vss)
+            return {"url": self.client.create_playback(device_id, start_ms, end_ms, vss), "stream_format": "auto"}
         except AijiaError as exc:
             if not self._looks_like_auth_error(exc):
                 raise
             self._force_refresh()
             with self.lock:
                 vss = self.creds["vss_token"]
-            return self.client.create_playback(device_id, start_ms, end_ms, vss)
+            return {"url": self.client.create_playback(device_id, start_ms, end_ms, vss), "stream_format": "auto"}
 
     def ptz(self, device_id: str, direction: int, action: str) -> dict:
         dev = self._device(device_id)
+        if not dev.get("is_v2", True):
+            return self.client.ptz_v1_control(dev, direction, action)
         with self.lock:
             if not self.creds:
                 raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")

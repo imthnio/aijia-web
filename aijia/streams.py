@@ -7,6 +7,7 @@ an unguessable, authenticated, same-origin URL.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -15,6 +16,8 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 from .sign import UA
 
@@ -52,6 +55,8 @@ class Stream:
         self.referer = referer
         self.created = time.time()
         self.last_access = self.created
+        self.stop_event = threading.Event()
+        self.failed = False
 
 
 class StreamManager:
@@ -120,7 +125,121 @@ class StreamManager:
             cmd += ["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "delete_segments+independent_segments+temp_file", playlist]
         return cmd
 
-    def start(self, device_id: str, source_url: str, kind: str, referer: str, dev: dict | None = None) -> Stream:
+    def _build_pipe_command(self, st_dir: str, input_fmt: str, kind: str) -> list[str]:
+        playlist = os.path.join(st_dir, "index.m3u8")
+        segments = os.path.join(st_dir, "seg_%06d.ts")
+        width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
+        fps = os.environ.get("AIJIA_FPS", "15")
+        bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
+        cmd = [
+            self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+            "-probesize", "65536", "-analyzeduration", "500000",
+            "-fflags", "+genpts+nobuffer+discardcorrupt",
+            "-f", input_fmt, "-framerate", fps, "-i", "pipe:0",
+            "-map", "0:v:0", "-sn", "-dn",
+            "-vf", "scale=%s:-2" % width,
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-profile:v", "main", "-pix_fmt", "yuv420p",
+            "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
+            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+            "-max_muxing_queue_size", "1024",
+            "-avoid_negative_ts", "make_zero",
+            "-f", "hls", "-hls_time", "2", "-hls_segment_filename", segments,
+        ]
+        if kind == "live":
+            cmd += [
+                "-hls_list_size", "8", "-hls_flags",
+                "delete_segments+independent_segments+temp_file+omit_endlist", playlist,
+            ]
+        else:
+            cmd += ["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "delete_segments+independent_segments+temp_file", playlist]
+        return cmd
+
+    def _h5wasm_bridge(self, stream: Stream, source_url: str, referer: str) -> None:
+        """Read V1 h5player WASM-FLV stream (tag 97 codec + tag 99 Annex-B) into FFmpeg."""
+        headers = {
+            "User-Agent": UA,
+            "Referer": referer,
+            "Origin": "https://video.komect.com",
+            "Accept": "*/*",
+        }
+        input_fmt = "hevc"
+
+        def read_exact(resp, count: int) -> bytes:
+            buf = bytearray()
+            while len(buf) < count and not stream.stop_event.is_set():
+                chunk = resp.read(count - len(buf))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            return bytes(buf)
+
+        def ensure_ffmpeg(fmt: str):
+            with self.lock:
+                if stream.stop_event.is_set() or stream.id not in self.streams:
+                    return None
+                if stream.proc is not None:
+                    return stream.proc
+                cmd = self._build_pipe_command(stream.directory, fmt, stream.kind)
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stream.log_handle,
+                    cwd=stream.directory, start_new_session=True, close_fds=True,
+                )
+                stream.proc = proc
+                return proc
+
+        try:
+            req = urllib.request.Request(source_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                hdr = read_exact(resp, 13)
+                if len(hdr) < 13 or not hdr.startswith(b"FLV"):
+                    stream.failed = True
+                    return
+                while not stream.stop_event.is_set():
+                    th = read_exact(resp, 11)
+                    if len(th) < 11:
+                        break
+                    ttype = th[0]
+                    dsize = int.from_bytes(th[1:4], "big")
+                    payload = read_exact(resp, dsize)
+                    if len(payload) < dsize:
+                        break
+                    read_exact(resp, 4)
+                    if ttype == 97 and payload:
+                        try:
+                            meta = json.loads(urllib.parse.unquote(payload.decode("latin-1")))
+                            if isinstance(meta, dict) and meta.get("videoEncodeType") == 0:
+                                input_fmt = "h264"
+                            elif isinstance(meta, dict) and meta.get("videoEncodeType") == 1:
+                                input_fmt = "hevc"
+                        except Exception:
+                            pass
+                    elif ttype == 99 and len(payload) > 8:
+                        mlen = int.from_bytes(payload[:4], "big")
+                        off = 4 + mlen + 4
+                        if off < len(payload):
+                            proc = ensure_ffmpeg(input_fmt)
+                            if proc is None or proc.stdin is None:
+                                break
+                            try:
+                                proc.stdin.write(payload[off:])
+                                proc.stdin.flush()
+                            except (BrokenPipeError, ValueError, OSError):
+                                break
+        except Exception:
+            if stream.proc is None:
+                stream.failed = True
+        finally:
+            proc = stream.proc
+            if proc is not None and proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            elif not stream.stop_event.is_set():
+                stream.failed = True
+
+    def start(self, device_id: str, source_url: str, kind: str, referer: str, dev: dict | None = None, source_format: str = "auto") -> Stream:
         if not self.available():
             raise StreamError("服务器未安装 FFmpeg，无法转码视频流")
         if not (source_url.startswith("http://") or source_url.startswith("https://")):
@@ -130,7 +249,8 @@ class StreamManager:
                 old_id = self.live.get(device_id)
                 if old_id and old_id in self.streams:
                     existing = self.streams[old_id]
-                    if existing.proc.poll() is None:
+                    alive = not existing.failed and (existing.proc is None or existing.proc.poll() is None)
+                    if alive:
                         existing.last_access = time.time()
                         return existing
                     self._stop_locked(old_id)
@@ -139,21 +259,28 @@ class StreamManager:
             os.makedirs(directory, mode=0o700, exist_ok=False)
             log_path = os.path.join(directory, "ffmpeg.log")
             log_handle = open(log_path, "wb")
-            cmd = self._build_command(directory, source_url, kind, referer)
-            try:
-                proc = subprocess.Popen(
-                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_handle,
-                    cwd=directory, start_new_session=True, close_fds=True,
-                )
-            except OSError as exc:
-                log_handle.close()
-                shutil.rmtree(directory, ignore_errors=True)
-                raise StreamError("无法启动 FFmpeg：%s" % exc)
+            proc = None
+            if source_format != "h5wasm":
+                cmd = self._build_command(directory, source_url, kind, referer)
+                try:
+                    proc = subprocess.Popen(
+                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_handle,
+                        cwd=directory, start_new_session=True, close_fds=True,
+                    )
+                except OSError as exc:
+                    log_handle.close()
+                    shutil.rmtree(directory, ignore_errors=True)
+                    raise StreamError("无法启动 FFmpeg：%s" % exc)
             stream = Stream(stream_id, device_id, kind, directory, proc, log_handle, log_path, referer)
             self.streams[stream_id] = stream
             if kind == "live":
                 self.live[device_id] = stream_id
-        if kind == "live" and dev is not None:
+        if source_format == "h5wasm":
+            threading.Thread(
+                target=self._h5wasm_bridge, args=(stream, source_url, referer),
+                name="h5wasm-" + stream_id[:6], daemon=True,
+            ).start()
+        if kind == "live" and dev is not None and dev.get("is_v2", True):
             threading.Thread(target=self._keepalive_loop, args=(stream, dev), name="keepalive-" + stream_id[:6], daemon=True).start()
         return stream
 
@@ -163,7 +290,7 @@ class StreamManager:
         except Exception:
             pass
         while not self.closed.wait(25):
-            if stream.proc.poll() is not None or stream.id not in self.streams:
+            if stream.stop_event.is_set() or (stream.proc is not None and stream.proc.poll() is not None) or stream.id not in self.streams:
                 return
             try:
                 self.account.keep_alive(dev)
@@ -178,9 +305,11 @@ class StreamManager:
         stream.last_access = time.time()
 
     def public_status(self, stream: Stream) -> dict:
-        code = stream.proc.poll()
+        code = stream.proc.poll() if stream.proc is not None else None
         playlist = os.path.exists(os.path.join(stream.directory, "index.m3u8"))
-        if code is None:
+        if stream.failed:
+            state = "error"
+        elif code is None:
             state = "running" if playlist else "starting"
         elif code == 0 and playlist:
             state = "ended" if stream.kind == "playback" else "error"
@@ -198,8 +327,10 @@ class StreamManager:
             return False
         if self.live.get(stream.device_id) == stream_id:
             self.live.pop(stream.device_id, None)
+        if hasattr(stream, "stop_event"):
+            stream.stop_event.set()
         try:
-            if stream.proc.poll() is None:
+            if stream.proc is not None and stream.proc.poll() is None:
                 try:
                     os.killpg(stream.proc.pid, signal.SIGTERM)
                 except OSError:

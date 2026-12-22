@@ -234,6 +234,55 @@ class ServerHardeningTests(unittest.TestCase):
                 server.AppState(data_dir)
         self.assertIn("AIJIA_WEB_PASSWORD", str(caught.exception))
 
+    def test_cameras_endpoint_merges_v1_h5player_devices(self):
+        self.state.account.creds = {
+            "phone": "17800009340",
+            "vss_token": "vss-tok",
+            "sd_token": "sd-tok",
+            "vss_expire": int((time.time() + 86400) * 1000),
+            "token_expire": int((time.time() + 7 * 86400) * 1000),
+        }
+        orig_v2 = self.state.account.client.get_devices
+        orig_h5 = self.state.account.client._h5_post
+        self.addCleanup(setattr, self.state.account.client, "get_devices", orig_v2)
+        self.addCleanup(setattr, self.state.account.client, "_h5_post", orig_h5)
+        self.state.account.client.get_devices = lambda phone, vss: []
+        self.state.account.client._h5_post = lambda path, params: {
+            "code": "0",
+            "data": {
+                "devicelist": [
+                    {
+                        "deviceid": "xxxxS_607ea47ea0d3",
+                        "devicename": "铁头",
+                        "cameraModelId": "IPC_CM_JZ_CMSXJ26B",
+                        "onlineStatus": "available",
+                        "deviceStatus": "On",
+                        "comment": "['HWDID':'123','FEATURE':53]",
+                        "settingValues": {"deviceType": "CMSXJ26B", "model": "IPC"},
+                        "region": "file-jn2-node-media.camera.komect.com:50443/cds",
+                        "unifiedId": "218847460",
+                    },
+                    {
+                        "deviceid": "non_camera_sensor",
+                        "devicename": "传感器",
+                        "onlineStatus": "available",
+                        "deviceStatus": "On",
+                        "settingValues": {"deviceType": "SENSOR", "model": "GATEWAY"},
+                    },
+                ]
+            },
+        }
+        cookie, _ = self.login()
+        status, _, raw = self.request("GET", "/api/cameras", headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        cameras = json.loads(raw)["cameras"]
+        self.assertEqual(len(cameras), 1)
+        self.assertEqual(cameras[0]["id"], "xxxxS_607ea47ea0d3")
+        self.assertEqual(cameras[0]["name"], "铁头")
+        self.assertEqual(cameras[0]["model"], "CMSXJ26B")
+        self.assertTrue(cameras[0]["online"])
+        self.assertTrue(cameras[0]["support_ptz"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import random
+import re
 import secrets
 import string
 import time
@@ -46,9 +47,31 @@ def js_uri(value: str) -> str:
     return urllib.parse.quote(str(value), safe="!'()*~-._").replace("*", "%2A")
 
 
+_JS_ESCAPE_SAFE = frozenset(string.ascii_letters + string.digits + "@*_+-./")
+_JS_UNESCAPE_RE = re.compile(r"%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})")
+
+
 def js_escape(value: str) -> str:
-    """Python quote(s, safe='@*_+-./~') over the UTF-8 bytes."""
-    return urllib.parse.quote(value.encode("utf-8"), safe="@*_+-./~")
+    """JavaScript escape() equivalent (%XX for <=0xFF, %uXXXX for >0xFF)."""
+    out = []
+    for ch in value:
+        if ch in _JS_ESCAPE_SAFE:
+            out.append(ch)
+        else:
+            code = ord(ch)
+            if code <= 0xFF:
+                out.append("%%%02X" % code)
+            else:
+                out.append("%%u%04X" % code)
+    return "".join(out)
+
+
+def js_unescape(value: str) -> str:
+    """JavaScript unescape() equivalent, handling both %XX and %uXXXX."""
+    return _JS_UNESCAPE_RE.sub(
+        lambda m: chr(int(m.group(1) or m.group(2), 16)),
+        value,
+    )
 
 
 def vss_sign(method: str, params: dict) -> str:
@@ -92,7 +115,7 @@ def h5_decode(text: str) -> str:
         return text
     raw = base64.b64decode(text[10:]).decode("latin-1")
     try:
-        escaped = urllib.parse.unquote(raw)
+        escaped = js_unescape(raw)
     except Exception:
         escaped = raw
     total = len(escaped)

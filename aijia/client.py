@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -141,7 +143,7 @@ class YdkjClient:
 
     # -------------------------------------------------------------- h5player
     def _h5_post(self, path: str, params: dict) -> dict:
-        values = dict(params)
+        values = {k: v for k, v in params.items() if v is not None}
         values["_timestamp"] = int(time.time() * 1000)
         values["signature"] = sign.h5_sign(values)
         encoded = sign.h5_encode(_compact(values))
@@ -296,9 +298,291 @@ class YdkjClient:
                     "jwtoken": str(raw.get("jwtoken") or ""),
                     "base_url": str(raw.get("baseUrl") or ""),
                     "support_ptz": ptz,
+                    "is_v2": True,
                 }
             )
         return devices
+
+    @staticmethod
+    def _parse_v1_ptz(raw: dict) -> bool:
+        support = raw.get("supportValues")
+        if isinstance(support, dict):
+            if str(support.get("PtzHorizontal", "")) == "1" and str(support.get("PtzVertical", "")) == "1":
+                return True
+        comment = str(raw.get("comment") or "")
+        if comment:
+            match = re.search(r"['\"]?FEATURE['\"]?\s*:\s*(\d+)", comment)
+            if match:
+                try:
+                    feature = int(match.group(1))
+                    return (65519 | feature) == 65535
+                except ValueError:
+                    pass
+        return False
+
+    def get_v1_devices(self, sd_token: str) -> list[dict]:
+        """Fetch V1 (h5player / WebPlayer) cameras using sdToken."""
+        if not sd_token:
+            return []
+        data = self._h5_post(
+            "/h5player/api/open/esd/deviceList",
+            {
+                "token": sd_token,
+                "productKey": sign.PRODUCT_KEY,
+                "settingCodes": _compact([501, 500, 2067, 1086, 2045]),
+            },
+        )
+        if str(data.get("code", "")) != "0":
+            raise AijiaError(
+                "获取设备列表失败：%s" % (data.get("msg") or data.get("memo") or data.get("code") or "未知错误"),
+                code=str(data.get("code", "")),
+            )
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        devices = []
+        for raw in payload.get("devicelist") or []:
+            if not isinstance(raw, dict) or not raw.get("deviceid"):
+                continue
+            settings = raw.get("settingValues") if isinstance(raw.get("settingValues"), dict) else {}
+            model_kind = str(settings.get("model") or "")
+            if model_kind and model_kind.upper() != "IPC":
+                continue
+            online = (
+                str(raw.get("onlineStatus") or "").lower() == "available"
+                and str(raw.get("deviceStatus") or "").lower() == "on"
+            )
+            name = str(raw.get("devicename") or raw.get("devicetitle") or raw["deviceid"])
+            model = str(settings.get("deviceType") or raw.get("cameraModelId") or "智能摄像头")
+            devices.append(
+                {
+                    "mac_id": str(raw["deviceid"]),
+                    "name": name,
+                    "model": model,
+                    "cloud_status": 1 if online else 0,
+                    "jwtoken": "",
+                    "base_url": "",
+                    "support_ptz": self._parse_v1_ptz(raw),
+                    "is_v2": False,
+                    "region": str(raw.get("region") or ""),
+                    "channel_no": str(raw.get("channelNo") or ""),
+                    "share_id": str(raw.get("shareid") or ""),
+                    "unified_id": str(raw.get("unifiedId") or ""),
+                    "iplist": raw.get("iplist") if isinstance(raw.get("iplist"), list) else [],
+                }
+            )
+        return devices
+
+    def _v1_resolve_token(self, dev: dict, sd_token: str) -> str:
+        share_id = str(dev.get("share_id") or "")
+        if not share_id:
+            return sd_token
+        try:
+            data = self._h5_post(
+                "/h5player/api/open/cloud/shareIdToToken",
+                {
+                    "productKey": sign.PRODUCT_KEY,
+                    "token": sd_token,
+                    "deviceId": dev["mac_id"],
+                    "shareId": share_id,
+                },
+            )
+            payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+            if payload.get("token"):
+                return str(payload["token"])
+        except AijiaError:
+            pass
+        return sd_token
+
+    def _v1_player_config(self, dev: dict, token: str) -> tuple[str, str]:
+        region = str(dev.get("region") or "")
+        release_version = "dev_version"
+        server_host = ""
+        try:
+            cfg = self._h5_post(
+                "/h5player/api/open/config",
+                {
+                    "productKey": sign.PRODUCT_KEY,
+                    "token": token,
+                    "deviceId": dev["mac_id"],
+                    "channelNo": str(dev.get("channel_no") or ""),
+                },
+            )
+            payload = cfg.get("data") if isinstance(cfg.get("data"), dict) else {}
+            region_map = payload.get("html5PlayerRegionServer")
+            if isinstance(region_map, dict):
+                server_host = str(region_map.get(region) or region_map.get("*") or "")
+            if payload.get("releaseVersion"):
+                release_version = str(payload["releaseVersion"])
+        except AijiaError:
+            pass
+        if not server_host:
+            if region:
+                server_host = region.replace("/cds", "").strip("/")
+            else:
+                server_host = sign.H5_BASE.split("://", 1)[-1].strip("/")
+        if server_host.startswith("http://") or server_host.startswith("https://"):
+            server_host = server_host.split("://", 1)[1]
+        return server_host.rstrip("/"), release_version
+
+    @staticmethod
+    def _v1_channel_name(dev: dict) -> str:
+        for item in dev.get("iplist") or []:
+            if isinstance(item, dict) and item.get("channelname"):
+                return str(item["channelname"])
+        return "720p"
+
+    def get_v1_live_data(self, dev: dict, sd_token: str) -> dict:
+        if not sd_token:
+            raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
+        token = self._v1_resolve_token(dev, sd_token)
+        server_host, release_version = self._v1_player_config(dev, token)
+        channel = self._v1_channel_name(dev)
+        relay_data = self._h5_post(
+            "/h5player/api/open/lookup/getRelayIp",
+            {
+                "productKey": sign.PRODUCT_KEY,
+                "token": token,
+                "deviceId": dev["mac_id"],
+                "channelNo": str(dev.get("channel_no") or ""),
+                "channel": channel,
+            },
+        )
+        if str(relay_data.get("code", "")) != "0" or not isinstance(relay_data.get("data"), dict):
+            raise AijiaError(
+                "获取直播中继地址失败：%s" % (relay_data.get("msg") or relay_data.get("code") or "未知错误"),
+                code=str(relay_data.get("code", "")),
+            )
+        relay = relay_data["data"]
+        host = str(relay.get("privateip") or relay.get("relayhost") or "")
+        port = str(relay.get("relayport") or "")
+        relay_server = "%s:%s" % (host, port) if host and port else ""
+        if not relay_server:
+            raise AijiaError("摄像头当前未分配中继地址，请确认设备在线", code="no_relay")
+        params = {
+            "requestTime": str(int(time.time() * 1000)),
+            "productKey": sign.PRODUCT_KEY,
+            "deviceId": dev["mac_id"],
+            "channelNo": str(dev.get("channel_no") or ""),
+            "token": token,
+            "hasAudio": "true",
+            "region": str(dev.get("region") or ""),
+            "isPermanentStorage": "false",
+            "channel": str(relay.get("channelname") or channel),
+            "deviceName": "",
+            "clientId": "WEBCLIENT_H5_" + secrets.token_hex(6),
+            "shareId": str(dev.get("share_id") or ""),
+            "relayServer": relay_server,
+            "isSDCardPlayback": "false",
+            "preConnect": "false",
+            "releaseVersion": release_version,
+            "isSupportWASM": "1",
+        }
+        encoded = sign.h5_encode(_compact(params))
+        url = "https://%s/h5player/live?_paramStr_=%s" % (server_host, urllib.parse.quote(encoded, safe=""))
+        return {"url": url, "stream_format": "h5wasm"}
+
+    def get_v1_playback_channels(self, dev: dict, start_sec: int, end_sec: int, sd_token: str) -> list[dict]:
+        if not sd_token:
+            raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
+        token = self._v1_resolve_token(dev, sd_token)
+        channel_map = {"1080p": "3", "720p": "2", "qvga": "1"}
+        channel_id = channel_map.get(self._v1_channel_name(dev).lower(), "2")
+        data = self._h5_post(
+            "/h5player/api/open/cloud/sectionList",
+            {
+                "region": str(dev.get("region") or ""),
+                "channelNo": str(dev.get("channel_no") or ""),
+                "channelId": channel_id,
+                "productKey": sign.PRODUCT_KEY,
+                "deviceId": dev["mac_id"],
+                "pageSize": 200,
+                "token": token,
+                "startTime": int(start_sec),
+                "endTime": int(end_sec),
+            },
+        )
+        if str(data.get("code", "")) != "0":
+            raise AijiaError(
+                "查询云回放失败：%s" % (data.get("msg") or data.get("code") or "未知错误"),
+                code=str(data.get("code", "")),
+            )
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        out = []
+        for item in payload.get("section_list") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                start = int(item.get("start_time") or 0)
+                end = int(item.get("end_time") or 0)
+            except (TypeError, ValueError):
+                continue
+            if end > start:
+                out.append({"start": start, "end": end})
+        out.sort(key=lambda item: item["start"])
+        return out
+
+    def create_v1_playback(self, dev: dict, start_ms: int, end_ms: int, sd_token: str) -> dict:
+        if not sd_token:
+            raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
+        token = self._v1_resolve_token(dev, sd_token)
+        server_host, release_version = self._v1_player_config(dev, token)
+        channel_map = {"1080p": "3", "720p": "2", "qvga": "1"}
+        channel_id = channel_map.get(self._v1_channel_name(dev).lower(), "2")
+        params = {
+            "requestTime": str(int(time.time() * 1000)),
+            "productKey": sign.PRODUCT_KEY,
+            "deviceId": dev["mac_id"],
+            "channelNo": str(dev.get("channel_no") or ""),
+            "token": token,
+            "hasAudio": "true",
+            "region": str(dev.get("region") or ""),
+            "isPermanentStorage": "false",
+            "startTime": str(int(start_ms // 1000)),
+            "endTime": str(int(end_ms // 1000)),
+            "downloadServer": "",
+            "channelId": channel_id,
+            "isSDCardPlayback": "false",
+            "preConnect": "false",
+            "releaseVersion": release_version,
+            "isSupportWASM": "1",
+        }
+        encoded = sign.h5_encode(_compact(params))
+        url = "https://%s/h5player/playback?_paramStr_=%s" % (server_host, urllib.parse.quote(encoded, safe=""))
+        return {"url": url, "stream_format": "h5wasm"}
+
+    def ptz_v1_control(self, dev: dict, direction: int, action: str) -> dict:
+        # Aijia Web directions: 1=up, 2=down, 3=left, 4=right
+        # WebPlayer PTZ directions: 0=stop, 1=left, 2=right, 3=up, 4=down
+        dir_map = {1: 3, 2: 4, 3: 1, 4: 2}
+        value = 0 if action == "stop" else dir_map.get(direction, 0)
+        msg = {
+            "msgSession": 764963713,
+            "msgSequence": 0,
+            "msgTimeStamp": int(time.time() * 1000),
+            "msgCategory": "camera",
+            "msgContent": {
+                "request": 1793,
+                "requestParams": {"value": value},
+                "subRequest": 82,
+            },
+        }
+        data = self._h5_post(
+            "/h5player/api/open/lookup/sendMessage",
+            {
+                "sourceFrom": "WEBxC_%d" % int(time.time() * 1000),
+                "productKey": sign.PRODUCT_KEY,
+                "msg": _compact(msg),
+                "unifiedId": str(dev.get("unified_id") or ""),
+                "deviceId": dev["mac_id"],
+                "channelNo": str(dev.get("channel_no") or ""),
+            },
+        )
+        code = str(data.get("code", ""))
+        if code not in ("0", "200"):
+            raise AijiaError(
+                "云台指令被拒绝：%s" % (data.get("msg") or data.get("memo") or code),
+                code=code,
+            )
+        return data
 
     # ----------------------------------------------------------------- live
     @staticmethod
