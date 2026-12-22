@@ -597,10 +597,16 @@ class YdkjClient:
         return {"url": url, "stream_format": "h5wasm"}
 
     def ptz_v1_control(self, dev: dict, direction: int, action: str) -> dict:
+        # V1 HTTP sendMessage uses step PTZ (subRequest=5); stop is a no-op
+        # because value=0 means RESET for subRequest=5.
+        if action == "stop":
+            return {"code": "0"}
         # Aijia Web directions: 1=up, 2=down, 3=left, 4=right
-        # WebPlayer PTZ directions: 0=stop, 1=left, 2=right, 3=up, 4=down
+        # WebPlayer PTZ_STEP_DIRECTION: 0=reset, 1=left, 2=right, 3=up, 4=down
         dir_map = {1: 3, 2: 4, 3: 1, 4: 2}
-        value = 0 if action == "stop" else dir_map.get(direction, 0)
+        value = dir_map.get(direction)
+        if value is None:
+            raise AijiaError("无效的云台方向", code="bad_direction")
         msg = {
             "msgSession": 764963713,
             "msgSequence": 0,
@@ -609,7 +615,7 @@ class YdkjClient:
             "msgContent": {
                 "request": 1793,
                 "requestParams": {"value": value},
-                "subRequest": 82,
+                "subRequest": 5,
             },
         }
         data = self._h5_post(
