@@ -717,13 +717,13 @@
       if (run !== card.runId || card.phase !== "connecting") { api("/api/streams/" + streamId + "/stop", { method: "POST", body: {} }).catch(() => {}); return; }
       card.streamId = streamId;
       let ready = null;
-      for (let i = 0; i < 48; i++) {
+      for (let i = 0; i < 80; i++) {
         if (run !== card.runId || card.phase !== "connecting") return;
         const status = await api("/api/streams/" + streamId);
         if (run !== card.runId || card.phase !== "connecting") return;
         if (status.state === "running") { ready = status; break; }
         if (status.state === "error" || status.state === "ended") throw new Error("视频流没有成功启动，请确认摄像头在线后再试");
-        await sleep(650);
+        await sleep(300);
       }
       if (!ready) throw new Error("等待视频流超时，请重新连接");
       if (run !== card.runId || card.phase !== "connecting") return;
@@ -739,7 +739,19 @@
     const video = card.els.video;
     if (window.Hls && Hls.isSupported()) {
       let mediaRetries = 0, networkRetries = 0;
-      const hls = new Hls({ liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6, maxBufferLength: 8, backBufferLength: 12, manifestLoadingTimeOut: 18000, fragLoadingTimeOut: 20000, manifestLoadingMaxRetry: 2, fragLoadingMaxRetry: 2 });
+      const hls = new Hls({
+        lowLatencyMode: true,
+        liveSyncDurationCount: 1,
+        liveMaxLatencyDurationCount: 2.5,
+        maxLiveSyncPlaybackRate: 1.5,
+        maxBufferLength: 3,
+        maxMaxBufferLength: 6,
+        backBufferLength: 4,
+        manifestLoadingTimeOut: 18000,
+        fragLoadingTimeOut: 20000,
+        manifestLoadingMaxRetry: 2,
+        fragLoadingMaxRetry: 2
+      });
       card.hls = hls;
       hls.on(Hls.Events.MANIFEST_PARSED, () => { if (card.hls === hls && run === card.runId) video.play().catch(() => {}); });
       hls.on(Hls.Events.ERROR, (event, data) => {

@@ -100,26 +100,28 @@ class StreamManager:
                 "-referer", referer,
                 "-headers", "Origin: https://video.komect.com\r\nAccept: */*\r\nAccept-Language: zh-CN,zh;q=0.9\r\n",
             ]
-        cmd += ["-analyzeduration", "5000000", "-probesize", "5000000", "-i", source_url]
+        cmd += ["-analyzeduration", "500000", "-probesize", "65536", "-fflags", "+genpts+nobuffer+discardcorrupt", "-flags", "low_delay", "-i", source_url]
         cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
         width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
         preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
+        hls_time = os.environ.get("AIJIA_HLS_TIME", "1")
+        gop = str(max(1, int(round(float(fps) * float(hls_time)))))
         cmd += [
             "-vf", "scale=%s:-2" % width,
             "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
             "-profile:v", "main", "-pix_fmt", "yuv420p",
-            "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
+            "-r", fps, "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
             "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
             "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1",
-            "-max_muxing_queue_size", "1024",
-            "-fflags", "+genpts+discardcorrupt", "-avoid_negative_ts", "make_zero",
-            "-f", "hls", "-hls_time", "2", "-hls_segment_filename", segments,
+            "-max_muxing_queue_size", "1024", "-max_delay", "0",
+            "-avoid_negative_ts", "make_zero",
+            "-f", "hls", "-hls_time", hls_time, "-hls_segment_filename", segments,
         ]
         if kind == "live":
             cmd += [
-                "-hls_list_size", "8", "-hls_flags",
+                "-hls_list_size", "5", "-hls_flags",
                 "delete_segments+independent_segments+temp_file+omit_endlist", playlist,
             ]
         else:
@@ -133,24 +135,27 @@ class StreamManager:
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
         preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
+        hls_time = os.environ.get("AIJIA_HLS_TIME", "1")
+        gop = str(max(1, int(round(float(fps) * float(hls_time)))))
         cmd = [
             self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
-            "-probesize", "65536", "-analyzeduration", "500000",
-            "-fflags", "+genpts+nobuffer+discardcorrupt",
-            "-f", input_fmt, "-framerate", fps, "-i", "pipe:0",
+            "-probesize", "32768", "-analyzeduration", "200000",
+            "-fflags", "+nobuffer+discardcorrupt", "-flags", "low_delay",
+            "-use_wallclock_as_timestamps", "1",
+            "-f", input_fmt, "-i", "pipe:0",
             "-map", "0:v:0", "-sn", "-dn",
             "-vf", "scale=%s:-2" % width,
             "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
             "-profile:v", "main", "-pix_fmt", "yuv420p",
-            "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
+            "-r", fps, "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
             "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
-            "-max_muxing_queue_size", "1024",
+            "-max_muxing_queue_size", "1024", "-max_delay", "0",
             "-avoid_negative_ts", "make_zero",
-            "-f", "hls", "-hls_time", "2", "-hls_segment_filename", segments,
+            "-f", "hls", "-hls_time", hls_time, "-hls_segment_filename", segments,
         ]
         if kind == "live":
             cmd += [
-                "-hls_list_size", "8", "-hls_flags",
+                "-hls_list_size", "5", "-hls_flags",
                 "delete_segments+independent_segments+temp_file+omit_endlist", playlist,
             ]
         else:
