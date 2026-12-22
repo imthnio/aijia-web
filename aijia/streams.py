@@ -105,9 +105,10 @@ class StreamManager:
         width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
+        preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
         cmd += [
             "-vf", "scale=%s:-2" % width,
-            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
             "-profile:v", "main", "-pix_fmt", "yuv420p",
             "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
             "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
@@ -131,6 +132,7 @@ class StreamManager:
         width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
+        preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
         cmd = [
             self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
             "-probesize", "65536", "-analyzeduration", "500000",
@@ -138,7 +140,7 @@ class StreamManager:
             "-f", input_fmt, "-framerate", fps, "-i", "pipe:0",
             "-map", "0:v:0", "-sn", "-dn",
             "-vf", "scale=%s:-2" % width,
-            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
             "-profile:v", "main", "-pix_fmt", "yuv420p",
             "-r", fps, "-g", str(int(fps) * 2), "-keyint_min", str(int(fps) * 2), "-sc_threshold", "0",
             "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
