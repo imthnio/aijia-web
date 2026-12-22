@@ -371,7 +371,7 @@
   function updateStats() {
     const online = state.cameras.filter((camera) => camera.online).length;
     let viewing = 0;
-    state.cards.forEach((card) => { if (card.phase === "live") viewing++; });
+    state.cards.forEach((card) => { if (isWatching(card.phase)) viewing++; });
     $("#stat-total").textContent = String(state.cameras.length);
     $("#stat-online").textContent = String(online);
     $("#stat-viewing").textContent = String(viewing);
@@ -519,7 +519,13 @@
       updateCard(card);
     });
     card.els.video.addEventListener("waiting", () => { if (card.phase === "live") { card.phase = "buffering"; updateCard(card); } });
-    card.els.video.addEventListener("stalled", () => { if (card.phase === "live") { card.phase = "buffering"; updateCard(card); } });
+    card.els.video.addEventListener("stalled", () => { if (card.phase === "live" && card.els.video.readyState < 3) { card.phase = "buffering"; updateCard(card); } });
+    card.els.video.addEventListener("timeupdate", () => {
+      if (card.phase === "buffering" && !card.els.video.paused && card.els.video.readyState >= 3) {
+        card.phase = "live";
+        updateCard(card);
+      }
+    });
     card.els.video.addEventListener("error", () => {
       if (isActive(card.phase)) failLive(card, "浏览器没有成功解码画面，请重新连接");
     });
@@ -531,6 +537,7 @@
   function cardVideoLabel(article, name) { const video = $("video", article); if (video) video.setAttribute("aria-label", name + " 实时画面"); }
 
   function isActive(phase) { return phase === "connecting" || phase === "live" || phase === "buffering"; }
+  function isWatching(phase) { return phase === "live" || phase === "buffering"; }
 
   function updateMute(card) {
     card.els.mute.innerHTML = icon(card.muted ? "mute" : "volume");
@@ -545,11 +552,11 @@
     e.buffering.hidden = phase !== "buffering";
     e.errorBox.hidden = phase !== "error";
     e.errorDetail.textContent = card.errorMsg || "请稍后重试。";
-    e.liveBadge.hidden = phase !== "live";
+    e.liveBadge.hidden = !isWatching(phase);
     e.tools.hidden = !isActive(phase);
-    e.mute.disabled = phase !== "live" && phase !== "buffering";
-    e.fullscreen.disabled = phase !== "live" && phase !== "buffering";
-    e.watchTime.hidden = !(phase === "live" || phase === "buffering") || !card.watchStart;
+    e.mute.disabled = !isWatching(phase);
+    e.fullscreen.disabled = !isWatching(phase);
+    e.watchTime.hidden = !isWatching(phase) || !card.watchStart;
     if (phase === "idle") {
       e.meta.textContent = card.cam.online ? "等待观看" : "设备离线 · 可尝试连接";
       e.liveIcon.setAttribute("href", "#i-play"); e.liveLabel.textContent = "观看直播";
@@ -621,7 +628,7 @@
   function updatePtzDock() {
     const dock = $("#ptz-dock");
     const card = state.cards.get(state.currentId);
-    const show = !!(card && card.cam.support_ptz && card.phase === "live");
+    const show = !!(card && card.cam.support_ptz && isWatching(card.phase));
     dock.hidden = !show;
     if (show) $("#ptz-name").textContent = card.cam.name;
     if (!show) document.querySelectorAll("#ptz-dock .dpad button").forEach((button) => button.classList.remove("is-pressed"));
@@ -854,7 +861,7 @@
   // ----------------------------------------------------------------------- PTZ
   function activePtzCard() {
     const card = state.cards.get(state.currentId);
-    return card && card.phase === "live" && card.cam.support_ptz ? card : null;
+    return card && isWatching(card.phase) && card.cam.support_ptz ? card : null;
   }
 
   function bindPtzDock() {
