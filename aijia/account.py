@@ -339,3 +339,24 @@ class AccountManager:
         if not dev.get("is_v2", True):
             return self.client.ptz_v1_control(dev, direction, action, sd)
         return self.client.ptz_control(dev, direction, action, sd, phone)
+
+    def ptz_relay_config(self, device_id: str) -> dict:
+        self._ensure_valid()
+        dev = self._device(device_id)
+        if dev.get("is_v2", True):
+            raise AijiaError("该设备使用服务端直连云台", code="not_v1")
+        with self.lock:
+            if not self.creds:
+                raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
+            sd = self.creds.get("sd_token", "")
+        if not sd:
+            raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
+        token = self.client._v1_resolve_token(dev, sd)
+        from . import sign
+        return {
+            "ws_url": "wss://wsrelay.blurams.cn:50843",
+            "token": token,
+            "product_key": sign.PRODUCT_KEY,
+            "camera_id": dev["mac_id"],
+            "channel_no": str(dev.get("channel_no") or ""),
+        }

@@ -114,6 +114,7 @@
   function destroyAllLocalStreams() {
     state.cards.forEach((card) => {
       destroyCardMedia(card);
+      closePtzWs(card);
       clearWatch(card);
       stopPtz(card);
       resetVideo(card.els.video);
@@ -495,7 +496,7 @@
 
     const card = {
       cam, index, article, phase: "idle", streamId: null, hls: null, mseAbort: null, mseUrl: null, mseTimer: null, streamMode: "hls", errorMsg: "", muted: true, watchStart: 0, watchTimer: null, runId: 0,
-      ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(),
+      ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(), useBrowserPtz: false, ptzWs: null, ptzWsReady: false, ptzWsPing: null, ptzWsCmdId: 0, ptzWsCfg: null,
       els: {
         video: $("video", article), screen: $(".screen", article), idle: $(".screen-idle", article), connecting: $(".is-connecting", article), buffering: $(".is-buffering", article), errorBox: $(".is-error", article), errorDetail: $(".error-detail", article), retry: $(".retry-btn", article),
         liveBadge: $(".live-badge", article), watchTime: $(".watch-time", article), tools: $(".screen-tools", article), mute: $(".mute-btn", article), fullscreen: $(".fullscreen-btn", article), stop: $(".stop-btn", article),
@@ -1013,7 +1014,103 @@
     });
   }
 
+  function closePtzWs(card) {
+    if (!card) return;
+    if (card.ptzWsPing) { clearInterval(card.ptzWsPing); card.ptzWsPing = null; }
+    card.ptzWsReady = false;
+    if (card.ptzWs) { try { card.ptzWs.close(); } catch (e) {} }
+    card.ptzWs = null;
+  }
+
+  function ensureBrowserPtzWs(card) {
+    if (card.ptzWs && card.ptzWs.readyState === WebSocket.OPEN && card.ptzWsReady) {
+      return Promise.resolve(card.ptzWs);
+    }
+    return Promise.resolve()
+      .then(() => card.ptzWsCfg ? card.ptzWsCfg : api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/ptz-relay"))
+      .then((cfg) => {
+        card.ptzWsCfg = cfg;
+        closePtzWs(card);
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (fn, val) => { if (!settled) { settled = true; clearTimeout(timer); fn(val); } };
+          const ws = new WebSocket(cfg.ws_url);
+          card.ptzWs = ws;
+          const timer = setTimeout(() => {
+            closePtzWs(card);
+            finish(reject, new Error("浏览器直连云台通道超时，请检查本地网络是否放行 wsrelay.blurams.cn:50843"));
+          }, 8000);
+          ws.onopen = () => {
+            ws.send(JSON.stringify({
+              type: 1,
+              token: cfg.token,
+              deviceId: "WEBCLIENT_WEBSOCKET" + Date.now(),
+              channelName: "websocket",
+              userName: "",
+              productKey: cfg.product_key
+            }));
+          };
+          ws.onmessage = (event) => {
+            let data = null;
+            try { data = JSON.parse(event.data); } catch (e) { return; }
+            if (data.type === 100) {
+              if (data.result && data.result !== 0) {
+                closePtzWs(card);
+                finish(reject, new Error("云台通道认证失败（" + data.result + "）"));
+                return;
+              }
+              card.ptzWsReady = true;
+              card.ptzWsPing = setInterval(() => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 7, cmdId: ++card.ptzWsCmdId }));
+                }
+              }, 10000);
+              finish(resolve, ws);
+            } else if (data.type === 7 && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 8, cmdId: ++card.ptzWsCmdId }));
+            }
+          };
+          ws.onerror = () => {
+            closePtzWs(card);
+            finish(reject, new Error("浏览器无法连接云台通道 wsrelay.blurams.cn:50843（如开了代理请将其设为直连）"));
+          };
+          ws.onclose = () => {
+            if (card.ptzWs === ws) closePtzWs(card);
+            finish(reject, new Error("云台通道连接已断开"));
+          };
+        });
+      });
+  }
+
+  async function sendBrowserPtz(card, direction) {
+    const dirMap = { 1: 3, 2: 4, 3: 1, 4: 2 };
+    const value = dirMap[direction];
+    if (value === undefined) return;
+    const ws = await ensureBrowserPtzWs(card);
+    const cfg = card.ptzWsCfg;
+    const payload = {
+      cmdId: ++card.ptzWsCmdId,
+      type: 3,
+      cameraId: cfg.camera_id,
+      msg: {
+        msgSession: 764963713,
+        msgSequence: 0,
+        msgTimeStamp: Date.now(),
+        msgCategory: "camera",
+        msgContent: { request: 1793, requestParams: { value: value }, subRequest: 5 }
+      }
+    };
+    if (cfg.channel_no) payload.channelNo = Number(cfg.channel_no);
+    ws.send(JSON.stringify(payload));
+  }
+
   function queuePtz(card, direction, action) {
+    if (card.useBrowserPtz) {
+      if (action === "stop") return Promise.resolve({ ok: true });
+      const run = card.ptzChain.catch(() => {}).then(() => sendBrowserPtz(card, direction));
+      card.ptzChain = run.catch(() => {});
+      return run;
+    }
     const run = card.ptzChain.catch(() => {}).then(() => api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/ptz", { method: "POST", body: { direction: direction, action: action } }));
     card.ptzChain = run.catch(() => {});
     return run;
@@ -1023,7 +1120,7 @@
     const direction = card.ptzDir;
     clearInterval(card.ptzTimer); card.ptzTimer = null; card.ptzDir = 0;
     document.querySelectorAll("#ptz-dock .dpad button.is-pressed").forEach((button) => button.classList.remove("is-pressed"));
-    if (notify && direction && card.cam && card.cam.id) queuePtz(card, direction, "stop").catch(() => {});
+    if (notify && direction && card.cam && card.cam.id && !card.useBrowserPtz) queuePtz(card, direction, "stop").catch(() => {});
   }
 
   async function sendPtz(card, direction) {
@@ -1032,6 +1129,17 @@
     try {
       await queuePtz(card, direction, "start");
     } catch (e) {
+      if (e.code === "wsrelay_unreachable" && !card.useBrowserPtz) {
+        card.useBrowserPtz = true;
+        try {
+          await sendBrowserPtz(card, direction);
+          return;
+        } catch (wsErr) {
+          toast("云台没有响应：" + wsErr.message, "error");
+          stopPtz(card, false);
+          return;
+        }
+      }
       if (e.status !== 401) toast("云台没有响应：" + e.message, "error");
       stopPtz(card, false);
     } finally {

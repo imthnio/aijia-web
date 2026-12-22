@@ -281,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://wsrelay.blurams.cn:50843; "
             "worker-src 'self' blob:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
 
@@ -559,6 +559,9 @@ class Handler(BaseHTTPRequestHandler):
                     url, source_format = str(pb), "auto"
                 stream = app.streams.start(device_id, url, "playback", "https://video.komect.com/ydkj/backPlay", source_format=source_format)
                 self._send_json(200, app.streams.public_status(stream))
+                return
+            if action == "ptz-relay" and method == "GET":
+                self._send_json(200, app.account.ptz_relay_config(device_id))
                 return
             if action == "ptz" and method == "POST":
                 body = self._body_json()
