@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 import urllib.parse
-from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -29,6 +28,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
 PBKDF2_ROUNDS = 260_000
 SESSION_TTL = 30 * 86400
+PLACEHOLDER_PASSWORD = "change-this-to-a-long-random-password"
 
 
 def _hash_password(password: str, salt: bytes | None = None) -> dict:
@@ -95,6 +95,7 @@ class AppState:
         self.pending: dict[str, dict] = {}
         self.pending_lock = threading.Lock()
         self.cookie_secure = os.environ.get("AIJIA_COOKIE_SECURE", "0") == "1"
+        self.trust_proxy = os.environ.get("AIJIA_TRUST_PROXY", "0") == "1"
 
     def _load_config(self) -> dict:
         config = {}
@@ -108,6 +109,10 @@ class AppState:
         if not config.get("device_id"):
             config["device_id"] = secrets.token_hex(16)
         env_password = os.environ.get("AIJIA_WEB_PASSWORD", "")
+        if env_password.strip() == PLACEHOLDER_PASSWORD:
+            raise SystemExit(
+                "AIJIA_WEB_PASSWORD 仍是 .env.example 中的示例值，请改成你自己的高强度随机密码后重启。"
+            )
         if env_password:
             if not config.get("password") or not _verify_password(env_password, config["password"]):
                 config["password"] = _hash_password(env_password)
@@ -125,16 +130,32 @@ class AppState:
     def check_password(self, password: str) -> bool:
         return _verify_password(password, self.config["password"])
 
-    def rate_limited(self, ip: str) -> bool:
+    def reserve_login_attempt(self, ip: str) -> float | None:
+        """Atomically claim a login slot so concurrent guesses cannot bypass the limit."""
         now = time.time()
         with self.attempts_lock:
             recent = [t for t in self.attempts.get(ip, []) if now - t < 300]
+            if len(recent) >= 10:
+                self.attempts[ip] = recent
+                return None
+            recent.append(now)
             self.attempts[ip] = recent
-            return len(recent) >= 10
+            return now
 
-    def note_failed_login(self, ip: str) -> None:
+    def release_login_attempt(self, ip: str, stamp: float) -> None:
+        """Return a reserved slot after a successful login."""
         with self.attempts_lock:
-            self.attempts.setdefault(ip, []).append(time.time())
+            recent = self.attempts.get(ip)
+            if not recent:
+                return
+            try:
+                recent.remove(stamp)
+            except ValueError:
+                return
+            if recent:
+                self.attempts[ip] = recent
+            else:
+                self.attempts.pop(ip, None)
 
     def new_session(self) -> tuple[str, str]:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
@@ -222,6 +243,10 @@ class AppState:
 class Handler(BaseHTTPRequestHandler):
     server_version = "AijiaWeb/" + __version__
     protocol_version = "HTTP/1.1"
+    timeout = 30
+
+    def version_string(self):
+        return self.server_version
 
     @property
     def app(self) -> AppState:
@@ -259,11 +284,40 @@ class Handler(BaseHTTPRequestHandler):
             "worker-src 'self' blob:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
 
+    def _drain_request_body(self) -> None:
+        """Discard an unread request body so HTTP/1.1 keep-alive stays in sync."""
+        if getattr(self, "_body_read", False):
+            return
+        self._body_read = True
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return
+        if length > 1_048_576:
+            self.close_connection = True
+            return
+        remaining = length
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    self.close_connection = True
+                    return
+                remaining -= len(chunk)
+        except OSError:
+            self.close_connection = True
+
     def _send_json(self, status: int, payload: dict, extra_headers: dict | None = None) -> None:
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self._drain_request_body()
+        headers = dict(extra_headers or {})
+        if self.close_connection and not any(key.lower() == "connection" for key in headers):
+            headers["Connection"] = "close"
         self.send_response(status)
         self._common_headers("application/json; charset=utf-8", len(raw))
-        for key, value in (extra_headers or {}).items():
+        for key, value in headers.items():
             self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
@@ -274,14 +328,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body_json(self) -> dict:
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            length = int(self.headers.get("Content-Length", "0") or "0")
         except ValueError:
             length = 0
         if length > 1_048_576:
             raise ValueError("请求体过大")
         if length <= 0:
+            self._body_read = True
             return {}
         raw = self.rfile.read(length)
+        self._body_read = True
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -292,7 +348,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_csrf(self, session: dict) -> bool:
         supplied = self.headers.get("X-CSRF-Token", "")
-        return bool(supplied) and hmac.compare_digest(supplied, session["csrf"])
+        if not supplied:
+            return False
+        return hmac.compare_digest(supplied.encode("utf-8"), session["csrf"].encode("utf-8"))
 
     def _is_https(self) -> bool:
         return self.app.cookie_secure or self.headers.get("X-Forwarded-Proto", "").lower() == "https"
@@ -335,6 +393,7 @@ class Handler(BaseHTTPRequestHandler):
         self._route("POST")
 
     def _route(self, method: str):
+        self._body_read = False
         try:
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
@@ -354,7 +413,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if method == "GET" and path == "/api/auth/status":
                 session = self._auth()
-                self._send_json(200, {"authenticated": bool(session), "csrf": session["csrf"] if session else None, "account": self.app.account.public_status(), "version": __version__, "ffmpeg": self.app.streams.available()})
+                account = self.app.account.public_status() if session else {"logged_in": False}
+                self._send_json(200, {"authenticated": bool(session), "csrf": session["csrf"] if session else None, "account": account, "version": __version__, "ffmpeg": self.app.streams.available()})
                 return
             if method == "POST" and path == "/api/auth/login":
                 self._login()
@@ -390,9 +450,20 @@ class Handler(BaseHTTPRequestHandler):
             self._error(500, "服务器内部错误", "internal")
 
     # --------------------------------------------------------------- login
+    def _client_ip(self) -> str:
+        if self.app.trust_proxy:
+            forwarded = self.headers.get("X-Forwarded-For", "")
+            if forwarded:
+                # The right-most entry is the address appended by our nearest trusted proxy.
+                candidate = forwarded.split(",")[-1].strip()
+                if candidate:
+                    return candidate
+        return self.client_address[0]
+
     def _login(self):
-        ip = self.client_address[0]
-        if self.app.rate_limited(ip):
+        ip = self._client_ip()
+        stamp = self.app.reserve_login_attempt(ip)
+        if stamp is None:
             self._error(429, "尝试次数过多，请 5 分钟后再试", "rate_limited")
             return
         try:
@@ -402,9 +473,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         password = str(body.get("password") or "")
         if len(password) > 256 or not self.app.check_password(password):
-            self.app.note_failed_login(ip)
             self._error(401, "访问密码错误", "bad_password")
             return
+        self.app.release_login_attempt(ip, stamp)
         token, csrf = self.app.new_session()
         self._send_json(200, {"ok": True, "csrf": csrf, "authenticated": True, "account": self.app.account.public_status(), "ffmpeg": self.app.streams.available()}, {"Set-Cookie": self._set_cookie(token, SESSION_TTL)})
 
@@ -486,6 +557,13 @@ class Handler(BaseHTTPRequestHandler):
                 app.stop_device_streams(device_id)
                 self._send_json(200, {"ok": True})
                 return
+        if method == "POST" and len(parts) == 4 and parts[:2] == ["api", "streams"] and parts[3] == "stop":
+            stream_id = parts[2]
+            if not STREAM_ID_RE.match(stream_id):
+                raise ValueError("流编号无效")
+            app.streams.stop(stream_id)
+            self._send_json(200, {"ok": True})
+            return
         if len(parts) == 3 and parts[:2] == ["api", "streams"]:
             stream_id = parts[2]
             if not STREAM_ID_RE.match(stream_id):
@@ -537,10 +615,16 @@ class Handler(BaseHTTPRequestHandler):
         ctype = "application/vnd.apple.mpegurl" if filename == "index.m3u8" else "video/mp2t"
         self._common_headers(ctype, len(data))
         self.end_headers()
-        try:
-            self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+
+class AijiaHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
 
 
 def main() -> None:
@@ -548,8 +632,7 @@ def main() -> None:
     port = int(os.environ.get("AIJIA_PORT", "8787"))
     data_dir = os.environ.get("AIJIA_DATA_DIR", os.path.join(ROOT, "data"))
     state = AppState(data_dir)
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.daemon_threads = True
+    server = AijiaHTTPServer((host, port), Handler)
     server.app = state  # type: ignore[attr-defined]
     print("Aijia Web %s  →  http://%s:%d" % (__version__, "127.0.0.1" if host in ("0.0.0.0", "::") else host, port), flush=True)
     if state.generated_password:

@@ -16,7 +16,6 @@ import subprocess
 import threading
 import time
 
-from .client import AijiaError
 from .sign import UA
 
 STREAM_ID_RE = re.compile(r"^[a-f0-9]{24}$")

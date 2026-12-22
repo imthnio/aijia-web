@@ -85,12 +85,12 @@ git pull && docker compose up -d --build
 sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 
-# 2. 让会话 Cookie 只通过 HTTPS 发送
-#    在 .env 中设置 AIJIA_COOKIE_SECURE=1
+# 2. 让会话 Cookie 只通过 HTTPS 发送，并让登录限速按真实客户端 IP 计数
+#    在 .env 中设置 AIJIA_COOKIE_SECURE=1 和 AIJIA_TRUST_PROXY=1
 docker compose up -d
 ```
 
-之后访问 `https://cam.example.com`。Nginx 用户等价配置为 `proxy_pass http://127.0.0.1:8787;`，并把 `X-Forwarded-Proto` 设为 `$scheme`。
+之后访问 `https://cam.example.com`。Nginx 用户等价配置为 `proxy_pass http://127.0.0.1:8787;`，并把 `X-Forwarded-Proto` 设为 `$scheme`、`X-Forwarded-For` 设为 `$proxy_add_x_forwarded_for`（配合 `AIJIA_TRUST_PROXY=1`）。
 
 > 如果确实要直接通过 `http://IP:8787` 访问，把 `.env` 的 `AIJIA_BIND` 改为 `0.0.0.0`，并保持 `AIJIA_COOKIE_SECURE=0`。同时请在防火墙/安全组限制来源 IP。
 
@@ -106,7 +106,7 @@ AIJIA_WEB_PASSWORD='换成你的长随机密码' python3 server.py
 
 打开 <http://127.0.0.1:8787>。不设置 `AIJIA_WEB_PASSWORD` 时，首次启动会生成随机密码并只在终端打印一次；忘记密码可删除 `data/config.json` 后重启（同时会清除网页登录会话）。
 
-裸机长期运行可参考 [deploy/aijia-web.service](deploy/aijia-web.service)（systemd），密码放在 `/etc/aijia-web.env` 的 `AIJIA_WEB_PASSWORD=...` 中。
+裸机长期运行可参考 [deploy/aijia-web.service](deploy/aijia-web.service)（systemd），密码放在 `/etc/aijia-web.env` 的 `AIJIA_WEB_PASSWORD=...` 中；需先创建同名的 `aijia` 系统用户，数据目录 `/var/lib/aijia-web` 由 systemd 的 `StateDirectory` 自动创建（权限 0700）。
 
 ## 使用说明
 
@@ -128,6 +128,7 @@ AIJIA_WEB_PASSWORD='换成你的长随机密码' python3 server.py
 | `AIJIA_HOST` / `AIJIA_PORT` | `127.0.0.1` / `8787` | 监听地址与端口（Docker 内固定为 `0.0.0.0:8787`） |
 | `AIJIA_DATA_DIR` | `./data`（Docker 为 `/data`） | 会话、配置、临时 HLS 分片的存放目录 |
 | `AIJIA_COOKIE_SECURE` | `0` | HTTPS 部署时设为 `1` |
+| `AIJIA_TRUST_PROXY` | `0` | 放在可信反向代理后设为 `1`，登录限速按 `X-Forwarded-For` 最右客户端 IP 计数；直接暴露服务时保持 `0` |
 | `AIJIA_MAX_WIDTH` | `1280` | 转码输出宽度，越小越省 CPU |
 | `AIJIA_FPS` | `15` | 转码输出帧率 |
 | `AIJIA_VIDEO_BITRATE` | `1600k` | H.264 目标码率 |

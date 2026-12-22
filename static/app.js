@@ -96,8 +96,12 @@
       error.status = response.status;
       error.code = info.code || "";
       if (response.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/status") {
-        state.csrf = null;
-        showGate();
+        if (info.code === "not_logged_in") {
+          showLink();
+        } else {
+          state.csrf = null;
+          showGate();
+        }
       }
       throw error;
     }
@@ -120,7 +124,9 @@
     });
     state.cameras = [];
     state.cards.clear();
+    state.currentId = null;
     state.autoStarted = false;
+    updatePtzDock();
   }
 
   function showGate() {
@@ -145,6 +151,11 @@
   }
 
   function showLink() {
+    stopQr();
+    closeMenu(false);
+    destroyAllLocalStreams();
+    forceClosePlayback();
+    if ($("#confirm-dialog").open) $("#confirm-dialog").close();
     hideViews();
     $("#link").hidden = false;
     startQr();
@@ -300,7 +311,7 @@
       if (seq !== state.qr.seq || e.status === 401) return;
       qrExpire("二维码生成失败", e.message || "请检查服务器网络后重试");
     } finally {
-      if (!$("#link").hidden) setBusy(refresh, false);
+      if (seq === state.qr.seq && !$("#link").hidden) setBusy(refresh, false);
     }
   }
 
@@ -343,7 +354,14 @@
   async function lockApp() {
     closeMenu(false);
     await stopAllStreams();
-    try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (e) {}
+    try {
+      await api("/api/auth/logout", { method: "POST", body: {} });
+    } catch (e) {
+      if (e.status !== 401) {
+        toast("锁定没有完成：" + (e.message || "请重试"), "error");
+        return;
+      }
+    }
     state.csrf = null;
     state.account = { logged_in: false };
     showGate();
@@ -387,6 +405,9 @@
     const grid = $("#camera-grid");
     grid.replaceChildren();
     grid.setAttribute("aria-busy", "false");
+    state.cards.clear();
+    state.currentId = null;
+    updatePtzDock();
     const empty = $("#empty");
     empty.hidden = false;
     empty.classList.add("is-error");
@@ -462,8 +483,7 @@
           '<button class="screen-tool stop-btn" type="button" aria-label="停止直播">' + icon("stop") + '</button>' +
         '</div>' +
       '</div>' +
-      '<footer class="channel-foot"><span class="channel-meta"></span><div class="channel-actions"><button class="btn btn-secondary live-btn" type="button"><span class="live-icon">' + icon("play") + '</span><span class="live-label">观看直播</span></button><button class="btn btn-secondary playback-btn" type="button">' + icon("history") + '<span class="btn-label">云回放</span></button></div></footer>' +
-      '</footer>';
+      '<footer class="channel-foot"><span class="channel-meta"></span><div class="channel-actions"><button class="btn btn-secondary live-btn" type="button"><span class="live-icon">' + icon("play") + '</span><span class="live-label">观看直播</span></button><button class="btn btn-secondary playback-btn" type="button">' + icon("history") + '<span class="btn-label">云回放</span></button></div></footer>';
     const indexLabel = pad2(index + 1);
     $(".ident-index", article).textContent = "CH " + indexLabel;
     cardVideoLabel(article, cam.name);
@@ -476,7 +496,7 @@
 
     const card = {
       cam, index, article, phase: "idle", streamId: null, hls: null, errorMsg: "", muted: true, watchStart: 0, watchTimer: null, runId: 0,
-      ptzDir: 0, ptzTimer: null, ptzBusy: false,
+      ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(),
       els: {
         video: $("video", article), screen: $(".screen", article), idle: $(".screen-idle", article), connecting: $(".is-connecting", article), buffering: $(".is-buffering", article), errorBox: $(".is-error", article), errorDetail: $(".error-detail", article), retry: $(".retry-btn", article),
         liveBadge: $(".live-badge", article), watchTime: $(".watch-time", article), tools: $(".screen-tools", article), mute: $(".mute-btn", article), fullscreen: $(".fullscreen-btn", article), stop: $(".stop-btn", article),
@@ -501,7 +521,7 @@
     card.els.video.addEventListener("waiting", () => { if (card.phase === "live") { card.phase = "buffering"; updateCard(card); } });
     card.els.video.addEventListener("stalled", () => { if (card.phase === "live") { card.phase = "buffering"; updateCard(card); } });
     card.els.video.addEventListener("error", () => {
-      if (card.phase === "live" || card.phase === "buffering") failLive(card, "浏览器没有成功解码画面，请重新连接");
+      if (isActive(card.phase)) failLive(card, "浏览器没有成功解码画面，请重新连接");
     });
     card.article.addEventListener("focusin", () => setCurrentChannel(cam.id, false));
     updateMute(card);
@@ -585,6 +605,10 @@
   }
 
   function setCurrentChannel(id, updateFocus) {
+    if (state.currentId && state.currentId !== id) {
+      const previous = state.cards.get(state.currentId);
+      if (previous && previous.ptzDir) stopPtz(previous, true);
+    }
     state.currentId = id;
     document.querySelectorAll(".channel-item, .channel-chip").forEach((el) => el.setAttribute("aria-current", el.dataset.id === id ? "true" : "false"));
     if (updateFocus) {
@@ -739,7 +763,7 @@
     card.hls = null;
     resetVideo(card.els.video);
     clearWatch(card);
-    stopPtz(card);
+    stopPtz(card, true);
     card.phase = "error"; card.errorMsg = message || "画面中断，请重新连接"; card.streamId = null;
     updateCard(card);
     if (id) api("/api/streams/" + id + "/stop", { method: "POST", body: {} }).catch(() => {});
@@ -752,7 +776,7 @@
     card.hls = null;
     resetVideo(card.els.video);
     clearWatch(card);
-    stopPtz(card);
+    stopPtz(card, true);
     card.phase = "idle"; card.streamId = null; card.errorMsg = "";
     updateCard(card);
     if (id) { try { await api("/api/streams/" + id + "/stop", { method: "POST", body: {} }); } catch (e) {} }
@@ -836,14 +860,17 @@
   function bindPtzDock() {
     document.querySelectorAll("#ptz-dock .dpad button").forEach((button) => {
       const direction = Number(button.dataset.dir);
+      let heldCard = null;
       const release = () => {
         button.classList.remove("is-pressed");
-        const card = state.cards.get(state.currentId);
-        if (card && card.ptzDir === direction) stopPtz(card);
+        const card = heldCard;
+        heldCard = null;
+        if (card && card.ptzDir === direction) stopPtz(card, true);
       };
       const press = () => {
         const card = activePtzCard();
         if (!card) return;
+        heldCard = card;
         button.classList.add("is-pressed"); card.ptzDir = direction;
         sendPtz(card, direction);
         clearInterval(card.ptzTimer);
@@ -867,19 +894,27 @@
     });
   }
 
-  function stopPtz(card) {
+  function queuePtz(card, direction, action) {
+    const run = card.ptzChain.catch(() => {}).then(() => api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/ptz", { method: "POST", body: { direction: direction, action: action } }));
+    card.ptzChain = run.catch(() => {});
+    return run;
+  }
+
+  function stopPtz(card, notify) {
+    const direction = card.ptzDir;
     clearInterval(card.ptzTimer); card.ptzTimer = null; card.ptzDir = 0;
     document.querySelectorAll("#ptz-dock .dpad button.is-pressed").forEach((button) => button.classList.remove("is-pressed"));
+    if (notify && direction && card.cam && card.cam.id) queuePtz(card, direction, "stop").catch(() => {});
   }
 
   async function sendPtz(card, direction) {
     if (card.ptzBusy || card.phase !== "live") return;
     card.ptzBusy = true;
     try {
-      await api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/ptz", { method: "POST", body: { direction: direction, action: "start" } });
+      await queuePtz(card, direction, "start");
     } catch (e) {
       if (e.status !== 401) toast("云台没有响应：" + e.message, "error");
-      stopPtz(card);
+      stopPtz(card, false);
     } finally {
       card.ptzBusy = false;
     }
@@ -1082,7 +1117,7 @@
     $("#pb-stop").hidden = false;
     video.onplaying = () => {
       if (pb.runId !== run || pb.activeIndex !== index) return;
-      $("#pb-loading").hidden = true; setPbPlaceholder(true);
+      $("#pb-loading").hidden = true; setPbPlaceholder(false);
       $("#pb-status").textContent = "云回放播放中";
     };
     video.onended = () => { if (pb.runId === run) $("#pb-status").textContent = "回放播放结束"; };

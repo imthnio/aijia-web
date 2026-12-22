@@ -13,6 +13,8 @@ Environment=AIJIA_PORT=8787
 Environment=AIJIA_DATA_DIR=/var/lib/aijia-web
 Environment=AIJIA_COOKIE_SECURE=1
 EnvironmentFile=/etc/aijia-web.env
+StateDirectory=aijia-web
+StateDirectoryMode=0700
 ExecStart=/usr/bin/python3 /opt/aijia-web/server.py
 Restart=on-failure
 RestartSec=3
