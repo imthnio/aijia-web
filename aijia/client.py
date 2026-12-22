@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import re
 import secrets
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -44,6 +47,50 @@ def _normalize_ms(value) -> int:
     return number * 1000 if number < 99_999_999_999 else number
 
 
+def _create_connection_ipv4_first(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    host, port = address
+    err = None
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    infos.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+    for af, socktype, proto, _, sa in infos:
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            return sock
+        except OSError as exc:
+            err = exc
+            if sock is not None:
+                sock.close()
+    if err is not None:
+        raise err
+    raise OSError("getaddrinfo returns an empty list")
+
+
+class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        self.sock = _create_connection_ipv4_first(
+            (self.host, self.port), self.timeout, self.source_address
+        )
+        if self._tunnel_host:
+            self._tunnel()
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class _IPv4FirstHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_IPv4FirstHTTPSConnection, req, context=self._context)
+
+
+_URL_OPENER = urllib.request.build_opener(
+    _IPv4FirstHTTPSHandler(context=ssl.create_default_context())
+)
+
+
 class YdkjClient:
     def __init__(self, device_id: str | None = None):
         self.device_id = device_id or uuid.uuid4().hex
@@ -62,7 +109,7 @@ class YdkjClient:
         for key, value in (headers or {}).items():
             request.add_header(key, value)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _URL_OPENER.open(request, timeout=timeout) as response:
                 raw = response.read()
                 if response.headers.get("Content-Encoding", "").lower().find("gzip") >= 0:
                     raw = gzip.decompress(raw)
