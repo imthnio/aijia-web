@@ -628,7 +628,7 @@
   function updatePtzDock() {
     const dock = $("#ptz-dock");
     const card = state.cards.get(state.currentId);
-    const show = !!(card && card.cam.support_ptz && isWatching(card.phase));
+    const show = !!(card && card.cam.support_ptz);
     dock.hidden = !show;
     if (show) $("#ptz-name").textContent = card.cam.name;
     if (!show) document.querySelectorAll("#ptz-dock .dpad button").forEach((button) => button.classList.remove("is-pressed"));
@@ -861,7 +861,7 @@
   // ----------------------------------------------------------------------- PTZ
   function activePtzCard() {
     const card = state.cards.get(state.currentId);
-    return card && isWatching(card.phase) && card.cam.support_ptz ? card : null;
+    return card && card.cam.support_ptz ? card : null;
   }
 
   function bindPtzDock() {

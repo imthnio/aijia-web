@@ -375,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(candidate)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
-        cache = "public, max-age=86400" if relative.startswith("vendor/") else "no-cache"
+        cache = "public, max-age=86400" if relative.startswith("vendor/") else "no-store"
         self.send_response(200)
         self._common_headers(ctype, len(data), cache)
         self.end_headers()
