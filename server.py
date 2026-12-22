@@ -503,7 +503,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if method == "GET" and path == "/api/cameras":
             devices = app.account.get_devices()
-            cameras = [{"id": d["mac_id"], "name": d["name"], "model": d["model"], "online": d.get("cloud_status") == 1, "support_ptz": bool(d.get("support_ptz"))} for d in devices]
+            cameras = [{
+                "id": d["mac_id"],
+                "name": d["name"],
+                "model": d["model"],
+                "online": d.get("cloud_status") == 1,
+                "support_ptz": bool(d.get("support_ptz")),
+                "ptz_mode": "v2" if d.get("is_v2", True) else "wsrelay",
+            } for d in devices]
             cameras.sort(key=lambda c: (not c["online"], c["name"]))
             self._send_json(200, {"cameras": cameras})
             return
@@ -572,7 +579,13 @@ class Handler(BaseHTTPRequestHandler):
                 action_name = str(body.get("action") or "start")
                 if direction not in (1, 2, 3, 4) or action_name not in ("start", "stop"):
                     raise ValueError("云台方向无效")
-                app.account.ptz(device_id, direction, action_name)
+                try:
+                    app.account.ptz(device_id, direction, action_name)
+                except AijiaError as exc:
+                    if exc.code == "wsrelay_unreachable":
+                        self._send_json(200, {"ok": False, "fallback": "wsrelay"})
+                        return
+                    raise
                 self._send_json(200, {"ok": True})
                 return
             if action == "stop" and method == "POST":

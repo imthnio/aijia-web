@@ -496,7 +496,7 @@
 
     const card = {
       cam, index, article, phase: "idle", streamId: null, hls: null, mseAbort: null, mseUrl: null, mseTimer: null, streamMode: "hls", errorMsg: "", muted: true, watchStart: 0, watchTimer: null, runId: 0,
-      ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(), useBrowserPtz: false, ptzWs: null, ptzWsReady: false, ptzWsPing: null, ptzWsCmdId: 0, ptzWsCfg: null,
+      ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(), useBrowserPtz: cam.ptz_mode === "wsrelay", ptzWs: null, ptzWsReady: false, ptzWsPing: null, ptzWsCmdId: 0, ptzWsCfg: null,
       els: {
         video: $("video", article), screen: $(".screen", article), idle: $(".screen-idle", article), connecting: $(".is-connecting", article), buffering: $(".is-buffering", article), errorBox: $(".is-error", article), errorDetail: $(".error-detail", article), retry: $(".retry-btn", article),
         liveBadge: $(".live-badge", article), watchTime: $(".watch-time", article), tools: $(".screen-tools", article), mute: $(".mute-btn", article), fullscreen: $(".fullscreen-btn", article), stop: $(".stop-btn", article),
@@ -1127,9 +1127,13 @@
     if (card.ptzBusy || !card.cam.support_ptz) return;
     card.ptzBusy = true;
     try {
-      await queuePtz(card, direction, "start");
+      const res = await queuePtz(card, direction, "start");
+      if (res && res.fallback === "wsrelay" && !card.useBrowserPtz) {
+        card.useBrowserPtz = true;
+        await sendBrowserPtz(card, direction);
+      }
     } catch (e) {
-      if (e.code === "wsrelay_unreachable" && !card.useBrowserPtz) {
+      if ((e.code === "wsrelay_unreachable" || e.status === 502) && !card.useBrowserPtz) {
         card.useBrowserPtz = true;
         try {
           await sendBrowserPtz(card, direction);
