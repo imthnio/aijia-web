@@ -823,7 +823,7 @@ class YdkjClient:
         return {"url": url, "stream_format": "h5wasm"}
 
     def ptz_v1_control(self, dev: dict, direction: int, action: str, sd_token: str = "") -> dict:
-        # V1 PTZ uses step control (subRequest=5) over wss://wsrelay.blurams.cn:50843.
+        # V1 PTZ is step control (subRequest=5) on the official relay socket.
         if action == "stop":
             return {"code": "0"}
         # Aijia Web directions: 1=up, 2=down, 3=left, 4=right
@@ -835,49 +835,21 @@ class YdkjClient:
         if not sd_token:
             raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
         token = self._v1_resolve_token(dev, sd_token)
-        sock = None
+        from . import wsrelay
         try:
-            sock = _ws_connect("wsrelay.blurams.cn", 50843, "/", timeout=3.0)
-            _ws_send(sock, _compact({
-                "type": 1,
-                "token": token,
-                "deviceId": "WEBCLIENT_H5_" + secrets.token_hex(6),
-                "channelName": "websocket",
-                "userName": "",
-                "productKey": sign.PRODUCT_KEY,
-            }), opcode=1)
-            op, auth_raw = _ws_recv(sock, timeout=3.0)
-            msg = {
-                "cmdId": 1,
-                "type": 3,
-                "cameraId": dev["mac_id"],
-                "msg": {
-                    "msgSession": int(time.time() * 1000) % 1_000_000_000,
-                    "msgSequence": 0,
-                    "msgTimeStamp": int(time.time() * 1000),
-                    "msgCategory": "camera",
-                    "msgContent": {
-                        "request": 1793,
-                        "requestParams": {"value": value},
-                        "subRequest": 5,
-                    },
-                },
-            }
-            if dev.get("channel_no"):
-                msg["channelNo"] = int(dev["channel_no"])
-            _ws_send(sock, _compact(msg), opcode=1)
-            return {"code": "0", "ws": auth_raw.decode("utf-8", "replace")[:80]}
-        except (OSError, EOFError) as exc:
+            wsrelay.send_v1_ptz(
+                dev["mac_id"], token, sign.PRODUCT_KEY, direction, str(dev.get("channel_no") or "")
+            )
+            return {"code": "0"}
+        except wsrelay.RelayError as exc:
+            if exc.code == "wsrelay_unreachable":
+                raise AijiaError(
+                    "服务器无法连接云台中继 wsrelay.blurams.cn:50843（%s）" % exc.message,
+                    code="wsrelay_unreachable",
+                ) from None
             raise AijiaError(
-                "当前服务器无法直连 V1 云台控制通道 wsrelay.blurams.cn:50843（海外服务器可能被上游屏蔽）",
-                code="wsrelay_unreachable",
+                "云台指令未能送达：%s" % exc.message, code=exc.code
             ) from None
-        finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
 
     # ----------------------------------------------------------------- live
     @staticmethod

@@ -181,6 +181,8 @@ AIJIA_WEB_PASSWORD='换成你的长随机密码' python3 server.py
 | `AIJIA_LIVE_IDLE` | `90` | 直播无分片请求多少秒后自动停止 |
 | `AIJIA_PLAYBACK_IDLE` | `900` | 回放闲置多少秒后自动停止 |
 | `FFMPEG_BIN` | 自动查找 | 指定 ffmpeg 可执行文件路径 |
+| `AIJIA_V1_RELAY_ROUTES` | 空 | 可选的中继出口线路，逗号分隔，如 `socks5://user:pass@host:1080,http://host:3128`。服务器直连 `wsrelay.blurams.cn:50843` 被主机商或上游网络拦截时使用；到中继的流量仍由 TLS 端到端校验。 |
+| `AIJIA_V1_RELAY_URL` / `AIJIA_V1_RELAY_PUBLIC_URL` | `wss://wsrelay.blurams.cn:50843/` | 服务端与浏览器直连回退使用的 V1 云台中继地址，通常无需修改。 |
 
 ### 服务器资源
 

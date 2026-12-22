@@ -85,6 +85,8 @@ class AccountManager:
         self.devices = []
 
     def logout(self) -> None:
+        from . import wsrelay
+        wsrelay.reset_sessions()
         with self.lock:
             self.creds = None
             self.devices = []
@@ -337,7 +339,17 @@ class AccountManager:
                 raise AijiaError("请先扫码登录爱家账号", code="not_logged_in")
             sd, phone = self.creds.get("sd_token", ""), self.creds["phone"]
         if not dev.get("is_v2", True):
-            return self.client.ptz_v1_control(dev, direction, action, sd)
+            try:
+                return self.client.ptz_v1_control(dev, direction, action, sd)
+            except AijiaError as exc:
+                if exc.code not in ("wsrelay_auth", "wsrelay_closed"):
+                    raise
+                # The relay rejected the playback token (or the socket died
+                # between commands): renew it once and retry the same step.
+                self._refresh_sd(force=True)
+                with self.lock:
+                    sd = self.creds.get("sd_token", "") if self.creds else ""
+                return self.client.ptz_v1_control(dev, direction, action, sd)
         return self.client.ptz_control(dev, direction, action, sd, phone)
 
     def ptz_relay_config(self, device_id: str) -> dict:
@@ -352,9 +364,9 @@ class AccountManager:
         if not sd:
             raise AijiaError("播放令牌未就绪，请重新登录爱家账号", code="token_missing")
         token = self.client._v1_resolve_token(dev, sd)
-        from . import sign
+        from . import sign, wsrelay
         return {
-            "ws_url": "wss://wsrelay.blurams.cn:50843",
+            "ws_url": wsrelay.public_relay_url(),
             "token": token,
             "product_key": sign.PRODUCT_KEY,
             "camera_id": dev["mac_id"],

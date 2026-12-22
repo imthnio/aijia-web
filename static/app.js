@@ -1031,34 +1031,54 @@
       .then((cfg) => {
         card.ptzWsCfg = cfg;
         closePtzWs(card);
+        card.ptzWsCmdId = 0;
         return new Promise((resolve, reject) => {
           let settled = false;
           const finish = (fn, val) => { if (!settled) { settled = true; clearTimeout(timer); fn(val); } };
           const ws = new WebSocket(cfg.ws_url);
+          ws.binaryType = "arraybuffer";
           card.ptzWs = ws;
           const timer = setTimeout(() => {
             closePtzWs(card);
             finish(reject, new Error("浏览器直连云台通道超时，请检查本地网络是否放行 wsrelay.blurams.cn:50843"));
           }, 8000);
           ws.onopen = () => {
+            // Same identity format as the official WebPlayer: the relay only
+            // routes sessions whose client id is WEBCLIENT_H5_<timestamp>.
             ws.send(JSON.stringify({
               type: 1,
               token: cfg.token,
-              deviceId: "WEBCLIENT_WEBSOCKET" + Date.now(),
+              deviceId: "WEBCLIENT_H5_" + Date.now(),
               channelName: "websocket",
               userName: "",
               productKey: cfg.product_key
             }));
           };
-          ws.onmessage = (event) => {
+          ws.onmessage = async (event) => {
+            if (card.ptzWs !== ws) return;
+            let raw = event.data;
+            try {
+              if (raw instanceof Blob) raw = await raw.text();
+              else if (raw instanceof ArrayBuffer) raw = new TextDecoder("utf-8").decode(raw);
+            } catch (e) { return; }
+            if (card.ptzWs !== ws) return;
             let data = null;
-            try { data = JSON.parse(event.data); } catch (e) { return; }
+            try { data = typeof raw === "string" ? JSON.parse(raw) : null; } catch (e) { return; }
+            if (!data) return;
             if (data.type === 100) {
               if (data.result && data.result !== 0) {
                 closePtzWs(card);
+                card.ptzWsCfg = null;
+                if (!card.ptzWsCfgRetried) {
+                  card.ptzWsCfgRetried = true;
+                  finish(resolve, ensureBrowserPtzWs(card));
+                  return;
+                }
+                card.ptzWsCfgRetried = false;
                 finish(reject, new Error("云台通道认证失败（" + data.result + "）"));
                 return;
               }
+              card.ptzWsCfgRetried = false;
               card.ptzWsReady = true;
               card.ptzWsPing = setInterval(() => {
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1066,8 +1086,6 @@
                 }
               }, 10000);
               finish(resolve, ws);
-            } else if (data.type === 7 && ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 8, cmdId: ++card.ptzWsCmdId }));
             }
           };
           ws.onerror = () => {
@@ -1088,20 +1106,29 @@
     if (value === undefined) return;
     const ws = await ensureBrowserPtzWs(card);
     const cfg = card.ptzWsCfg;
+    // Field-for-field copy of WebPlayer.setPtz(): cmdId is always 1, every
+    // step gets a fresh random msgSession and single-channel cameras send
+    // channelNo 0.
     const payload = {
-      cmdId: ++card.ptzWsCmdId,
+      cmdId: 1,
       type: 3,
       cameraId: cfg.camera_id,
+      channelNo: Number(cfg.channel_no) || 0,
       msg: {
-        msgSession: 764963713,
+        msgSession: Math.floor(Math.random() * 1e9),
         msgSequence: 0,
         msgTimeStamp: Date.now(),
         msgCategory: "camera",
         msgContent: { request: 1793, requestParams: { value: value }, subRequest: 5 }
       }
     };
-    if (cfg.channel_no) payload.channelNo = Number(cfg.channel_no);
-    ws.send(JSON.stringify(payload));
+    try {
+      if (ws.readyState !== WebSocket.OPEN) throw new Error("云台通道连接已断开");
+      ws.send(JSON.stringify(payload));
+    } catch (e) {
+      closePtzWs(card);
+      throw new Error("云台通道连接已断开");
+    }
   }
 
   function queuePtz(card, direction, action) {
@@ -1127,23 +1154,46 @@
     if (card.ptzBusy || !card.cam.support_ptz) return;
     card.ptzBusy = true;
     try {
-      const res = await queuePtz(card, direction, "start");
-      if (res && res.fallback === "wsrelay" && !card.useBrowserPtz) {
-        card.useBrowserPtz = true;
-        await sendBrowserPtz(card, direction);
-      }
-    } catch (e) {
-      if ((e.code === "wsrelay_unreachable" || e.status === 502) && !card.useBrowserPtz) {
-        card.useBrowserPtz = true;
+      if (card.useBrowserPtz) {
         try {
           await sendBrowserPtz(card, direction);
           return;
         } catch (wsErr) {
-          toast("云台没有响应：" + wsErr.message, "error");
-          stopPtz(card, false);
-          return;
+          // Direct browser access failed: try the server-side relay socket.
+          card.useBrowserPtz = false;
+          try {
+            const res = await queuePtz(card, direction, "start");
+            if (res && res.fallback === "wsrelay") {
+              card.useBrowserPtz = true;
+              const both = new Error(wsErr.message + "；服务器线路同样无法连接云台中继");
+              both.browserMessage = wsErr.message;
+              throw both;
+            }
+            return;
+          } catch (serverErr) {
+            card.useBrowserPtz = true;
+            if (serverErr && serverErr.browserMessage) throw serverErr;
+            if (serverErr && (serverErr.fallback === "wsrelay" || serverErr.code === "wsrelay_unreachable" || serverErr.status === 502)) throw wsErr;
+            throw serverErr;
+          }
         }
       }
+      let res;
+      try {
+        res = await queuePtz(card, direction, "start");
+      } catch (e) {
+        if (e.code === "wsrelay_unreachable" || e.status === 502) {
+          card.useBrowserPtz = true;
+          await sendBrowserPtz(card, direction);
+          return;
+        }
+        throw e;
+      }
+      if (res && res.fallback === "wsrelay") {
+        card.useBrowserPtz = true;
+        await sendBrowserPtz(card, direction);
+      }
+    } catch (e) {
       if (e.status !== 401) toast("云台没有响应：" + e.message, "error");
       stopPtz(card, false);
     } finally {
