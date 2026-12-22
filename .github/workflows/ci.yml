@@ -24,3 +24,5 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: JavaScript syntax
         run: node --check static/app.js
+      - name: Shell syntax
+        run: bash -n install.sh deploy/install-native.sh

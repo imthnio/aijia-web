@@ -50,7 +50,51 @@ UI v2 从零重写，设计系统不是凭感觉搭配：用 **UI/UX Pro Max** �
 
 详细逆向记录见 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)。
 
-## 三步上线
+## 一键安装
+
+不想手动敲命令？仓库自带两个一键脚本（需 root 运行；重复执行会保留已有密码并更新代码）。
+
+### Docker 版（推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/imthnio/aijia-web/main/install.sh | sudo bash
+```
+
+或先克隆再运行：
+
+```bash
+git clone https://github.com/imthnio/aijia-web.git
+cd aijia-web
+sudo bash install.sh
+```
+
+脚本会：安装 git/curl/openssl → 缺少 Docker 时自动安装并启动 → 拉取代码到 `/opt/aijia-web`（已存在则 `git pull`）→ 生成 32 位随机访问密码写入 `.env`（`AIJIA_BIND=0.0.0.0`，权限 `600`）→ 执行 `docker compose up -d --build` → 在终端打印访问地址与密码。
+
+可用环境变量覆盖默认值：
+
+```bash
+sudo AIJIA_BIND=127.0.0.1 AIJIA_PORT=8787 AIJIA_MAX_WIDTH=960 AIJIA_FPS=12 bash install.sh
+```
+
+| 变量 | 默认值 | 作用 |
+|---|---|---|
+| `INSTALL_DIR` | `/opt/aijia-web` | 代码安装目录 |
+| `AIJIA_BIND` | `0.0.0.0` | 对外监听地址；放在 HTTPS 反代后面时改成 `127.0.0.1` |
+| `AIJIA_PORT` | `8787` | 对外端口 |
+| `AIJIA_MAX_WIDTH` / `AIJIA_FPS` / `AIJIA_VIDEO_BITRATE` | `1280` / `15` / `1600k` | 转码参数 |
+| `DOCKER_INSTALL_URL` | `https://get.docker.com` | Docker 安装脚本地址，国内可换镜像源 |
+
+### 裸机 systemd 版（不使用 Docker）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/imthnio/aijia-web/main/deploy/install-native.sh | sudo bash
+```
+
+脚本会安装 `python3` 与 `ffmpeg`，创建 `aijia` 系统用户，拉取代码到 `/opt/aijia-web`，写入 `/etc/aijia-web.env`（随机密码，权限 `600`），安装并启动 `aijia-web.service`，数据目录为 `/var/lib/aijia-web`。同样支持 `INSTALL_DIR`、`AIJIA_HOST`（默认 `0.0.0.0`）、`AIJIA_PORT` 环境变量。
+
+> 两个脚本都默认按“`http://服务器IP:8787` 直接访问”配置（`AIJIA_COOKIE_SECURE=0`、`AIJIA_TRUST_PROXY=0`）。准备放到 Caddy/Nginx 后面时，请按下文把监听地址改回 `127.0.0.1`，并开启 `AIJIA_COOKIE_SECURE=1`、`AIJIA_TRUST_PROXY=1`。
+
+## 手动部署（三步上线）
 
 需要一台能访问 `video.komect.com` 的 Linux 服务器，安装 Docker 与 Docker Compose 插件。**不需要数据库、Node.js 或 pip 依赖**。
 
@@ -61,6 +105,8 @@ cp .env.example .env
 # 编辑 .env：把 AIJIA_WEB_PASSWORD 改成你自己的长随机密码
 docker compose up -d --build
 ```
+
+> 直接通过 `http://服务器IP:8787` 访问时，还需把 `.env` 的 `AIJIA_BIND` 从默认的 `127.0.0.1` 改成 `0.0.0.0`，否则外部连不上。
 
 打开 `http://服务器IP:8787`：
 
@@ -106,7 +152,7 @@ AIJIA_WEB_PASSWORD='换成你的长随机密码' python3 server.py
 
 打开 <http://127.0.0.1:8787>。不设置 `AIJIA_WEB_PASSWORD` 时，首次启动会生成随机密码并只在终端打印一次；忘记密码可删除 `data/config.json` 后重启（同时会清除网页登录会话）。
 
-裸机长期运行可参考 [deploy/aijia-web.service](deploy/aijia-web.service)（systemd），密码放在 `/etc/aijia-web.env` 的 `AIJIA_WEB_PASSWORD=...` 中；需先创建同名的 `aijia` 系统用户，数据目录 `/var/lib/aijia-web` 由 systemd 的 `StateDirectory` 自动创建（权限 0700）。
+裸机长期运行可参考 [deploy/aijia-web.service](deploy/aijia-web.service)（systemd），或直接运行 `sudo bash deploy/install-native.sh` 一键安装；密码放在 `/etc/aijia-web.env` 的 `AIJIA_WEB_PASSWORD=...` 中；需先创建同名的 `aijia` 系统用户，数据目录 `/var/lib/aijia-web` 由 systemd 的 `StateDirectory` 自动创建（权限 0700）。
 
 ## 使用说明
 
