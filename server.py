@@ -11,6 +11,7 @@ import hmac
 import json
 import mimetypes
 import os
+import queue
 import secrets
 import sys
 import threading
@@ -513,6 +514,8 @@ class Handler(BaseHTTPRequestHandler):
             if not device_id or len(device_id) > 160:
                 raise ValueError("设备编号无效")
             if action == "live" and method == "POST":
+                body = self._body_json()
+                mode = "fmp4" if str(body.get("mode") or "") == "fmp4" else "hls"
                 dev, data = app.account.get_live_data(device_id)
                 url = _extract_live_url(data)
                 if not url:
@@ -524,16 +527,19 @@ class Handler(BaseHTTPRequestHandler):
                     else "https://video.komect.com/ydkj/live?deviceId=%s" % urllib.parse.quote(device_id, safe="")
                 )
                 source_format = str(data.get("stream_format") or "auto")
-                stream = app.streams.start(device_id, url, "live", referer, dev, source_format=source_format)
+                stream = app.streams.start(device_id, url, "live", referer, dev, source_format=source_format, mode=mode)
                 self._send_json(200, app.streams.public_status(stream))
                 return
             if action == "playback" and method == "GET":
                 start = int(query.get("start", ["0"])[0])
                 end = int(query.get("end", ["0"])[0])
+                source = str(query.get("source", ["auto"])[0] or "auto")
+                if source not in ("auto", "cloud", "sd"):
+                    source = "auto"
                 if start <= 0 or end <= start or end - start > 31 * 86400:
                     raise ValueError("回放时间范围无效")
-                segments = app.account.playback_channels(device_id, start, end)
-                self._send_json(200, {"segments": segments, "timezone": "Asia/Shanghai"})
+                segments, actual_source = app.account.playback_channels(device_id, start, end, source=source)
+                self._send_json(200, {"segments": segments, "source": actual_source, "timezone": "Asia/Shanghai"})
                 return
             if action == "playback" and method == "POST":
                 body = self._body_json()
@@ -543,7 +549,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("回放时间段无效")
                 if seg_start <= 0 or seg_end <= seg_start or seg_end - seg_start > 6 * 3600:
                     raise ValueError("回放时间段无效")
-                pb = app.account.create_playback(device_id, max(0, seg_start - 2) * 1000, (seg_end + 2) * 1000)
+                source = str(body.get("source") or "cloud")
+                if source not in ("cloud", "sd"):
+                    source = "cloud"
+                pb = app.account.create_playback(device_id, max(0, seg_start - 2) * 1000, (seg_end + 2) * 1000, source=source)
                 if isinstance(pb, dict):
                     url, source_format = str(pb.get("url") or ""), str(pb.get("stream_format") or "auto")
                 else:
@@ -599,12 +608,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "Not found")
             return
         stream_id, filename = parts[1], parts[2]
-        if not STREAM_ID_RE.match(stream_id) or not (filename == "index.m3u8" or SEGMENT_RE.match(filename)):
+        if not STREAM_ID_RE.match(stream_id) or not (filename in ("index.m3u8", "live.mp4") or SEGMENT_RE.match(filename)):
             self._error(404, "Not found")
             return
         stream = self.app.streams.get(stream_id)
         if not stream:
             self._error(404, "视频流已结束")
+            return
+        if filename == "live.mp4":
+            self._serve_fmp4(stream)
             return
         file_path = os.path.join(stream.directory, filename)
         try:
@@ -630,6 +642,52 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+
+    def _serve_fmp4(self, stream) -> None:
+        if getattr(stream, "mode", "hls") != "fmp4":
+            self._error(404, "Not found")
+            return
+        if not stream.fmp4_ready.wait(timeout=12.0) or not stream.fmp4_init:
+            self._error(502, "视频流启动失败，请重试", "ffmpeg_failed")
+            return
+        q = stream.subscribe()
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+
+            def write_chunk(data: bytes) -> None:
+                self.wfile.write(("%x\r\n" % len(data)).encode("ascii") + data + b"\r\n")
+                self.wfile.flush()
+
+            write_chunk(stream.fmp4_init)
+            self.app.streams.touch(stream)
+            while not stream.stop_event.is_set() and not self.app.streams.closed.is_set():
+                try:
+                    chunk = q.get(timeout=5.0)
+                except queue.Empty:
+                    if stream.proc is not None and stream.proc.poll() is not None:
+                        break
+                    self.app.streams.touch(stream)
+                    continue
+                if chunk is None:
+                    break
+                write_chunk(chunk)
+                self.app.streams.touch(stream)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        finally:
+            stream.unsubscribe(q)
 
 
 class AijiaHTTPServer(ThreadingHTTPServer):

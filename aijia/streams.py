@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -44,10 +45,11 @@ def find_ffmpeg() -> str | None:
 
 
 class Stream:
-    def __init__(self, stream_id, device_id, kind, directory, proc, log_handle, log_path, referer):
+    def __init__(self, stream_id, device_id, kind, directory, proc, log_handle, log_path, referer, mode="hls"):
         self.id = stream_id
         self.device_id = device_id
         self.kind = kind
+        self.mode = mode
         self.directory = directory
         self.proc = proc
         self.log_handle = log_handle
@@ -57,6 +59,47 @@ class Stream:
         self.last_access = self.created
         self.stop_event = threading.Event()
         self.failed = False
+        self.fmp4_init: bytes = b""
+        self.fmp4_ready = threading.Event()
+        self._sub_lock = threading.Lock()
+        self._subscribers: set[queue.Queue] = set()
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=48)
+        with self._sub_lock:
+            self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._sub_lock:
+            self._subscribers.discard(q)
+
+    def broadcast(self, chunk: bytes) -> None:
+        with self._sub_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                pass
+
+    def close_subscribers(self) -> None:
+        with self._sub_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(None)
+                except Exception:
+                    pass
 
 
 class StreamManager:
@@ -86,7 +129,7 @@ class StreamManager:
     def available(self) -> bool:
         return bool(self.ffmpeg)
 
-    def _build_command(self, st_dir: str, source_url: str, kind: str, referer: str) -> list[str]:
+    def _build_command(self, st_dir: str, source_url: str, kind: str, referer: str, mode: str = "hls") -> list[str]:
         playlist = os.path.join(st_dir, "index.m3u8")
         segments = os.path.join(st_dir, "seg_%06d.ts")
         is_http = source_url.startswith("http://") or source_url.startswith("https://")
@@ -101,11 +144,27 @@ class StreamManager:
                 "-headers", "Origin: https://video.komect.com\r\nAccept: */*\r\nAccept-Language: zh-CN,zh;q=0.9\r\n",
             ]
         cmd += ["-analyzeduration", "500000", "-probesize", "65536", "-fflags", "+genpts+nobuffer+discardcorrupt", "-flags", "low_delay", "-i", source_url]
-        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
         width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
         preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
+        if mode == "fmp4":
+            gop = str(max(1, int(round(float(fps)))))
+            cmd += [
+                "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", "scale=%s:-2" % width,
+                "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
+                "-profile:v", "main", "-level", "3.1", "-pix_fmt", "yuv420p",
+                "-r", fps, "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+                "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+                "-max_muxing_queue_size", "1024", "-max_delay", "0",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-frag_duration", "200000",
+                "-f", "mp4", "pipe:1",
+            ]
+            return cmd
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
         hls_time = os.environ.get("AIJIA_HLS_TIME", "1")
         gop = str(max(1, int(round(float(fps) * float(hls_time)))))
         cmd += [
@@ -128,13 +187,33 @@ class StreamManager:
             cmd += ["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "delete_segments+independent_segments+temp_file", playlist]
         return cmd
 
-    def _build_pipe_command(self, st_dir: str, input_fmt: str, kind: str) -> list[str]:
+    def _build_pipe_command(self, st_dir: str, input_fmt: str, kind: str, mode: str = "hls") -> list[str]:
         playlist = os.path.join(st_dir, "index.m3u8")
         segments = os.path.join(st_dir, "seg_%06d.ts")
         width = os.environ.get("AIJIA_MAX_WIDTH", "1280")
         fps = os.environ.get("AIJIA_FPS", "15")
         bitrate = os.environ.get("AIJIA_VIDEO_BITRATE", "1600k")
         preset = os.environ.get("AIJIA_X264_PRESET", "ultrafast")
+        if mode == "fmp4":
+            gop = str(max(1, int(round(float(fps)))))
+            return [
+                self.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+                "-probesize", "32768", "-analyzeduration", "200000",
+                "-fflags", "+nobuffer+discardcorrupt", "-flags", "low_delay",
+                "-use_wallclock_as_timestamps", "1",
+                "-f", input_fmt, "-i", "pipe:0",
+                "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", "scale=%s:-2" % width,
+                "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
+                "-profile:v", "main", "-level", "3.1", "-pix_fmt", "yuv420p",
+                "-r", fps, "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+                "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+                "-max_muxing_queue_size", "1024", "-max_delay", "0",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+                "-frag_duration", "200000",
+                "-f", "mp4", "pipe:1",
+            ]
         hls_time = os.environ.get("AIJIA_HLS_TIME", "1")
         gop = str(max(1, int(round(float(fps) * float(hls_time)))))
         cmd = [
@@ -162,6 +241,69 @@ class StreamManager:
             cmd += ["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "delete_segments+independent_segments+temp_file", playlist]
         return cmd
 
+    @staticmethod
+    def _fmp4_reader(stream: Stream, proc: subprocess.Popen) -> None:
+        """Read fragmented MP4 boxes from FFmpeg stdout and broadcast to HTTP clients."""
+        out = proc.stdout
+        if out is None:
+            stream.failed = True
+            stream.fmp4_ready.set()
+            stream.close_subscribers()
+            return
+
+        def read_exact(count: int) -> bytes:
+            buf = bytearray()
+            while len(buf) < count and not stream.stop_event.is_set():
+                chunk = out.read(count - len(buf))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            return bytes(buf)
+
+        init_buf = bytearray()
+        pending_moof = b""
+        try:
+            while not stream.stop_event.is_set():
+                hdr = read_exact(8)
+                if len(hdr) < 8:
+                    break
+                box_size = int.from_bytes(hdr[:4], "big")
+                box_type = hdr[4:8]
+                if box_size == 1:
+                    ext = read_exact(8)
+                    if len(ext) < 8:
+                        break
+                    box_size = int.from_bytes(ext, "big")
+                    body = read_exact(box_size - 16)
+                    box = hdr + ext + body
+                elif box_size >= 8:
+                    body = read_exact(box_size - 8)
+                    if len(body) < box_size - 8:
+                        break
+                    box = hdr + body
+                else:
+                    break
+                if not stream.fmp4_ready.is_set():
+                    init_buf.extend(box)
+                    if box_type == b"moov":
+                        stream.fmp4_init = bytes(init_buf)
+                        stream.fmp4_ready.set()
+                else:
+                    if box_type == b"moof":
+                        pending_moof = box
+                    elif box_type == b"mdat" and pending_moof:
+                        stream.broadcast(pending_moof + box)
+                        pending_moof = b""
+                    else:
+                        stream.broadcast(box)
+        except Exception:
+            pass
+        finally:
+            if not stream.fmp4_ready.is_set():
+                stream.failed = True
+                stream.fmp4_ready.set()
+            stream.close_subscribers()
+
     def _h5wasm_bridge(self, stream: Stream, source_url: str, referer: str) -> None:
         """Read V1 h5player WASM-FLV stream (tag 97 codec + tag 99 Annex-B) into FFmpeg."""
         headers = {
@@ -187,13 +329,19 @@ class StreamManager:
                     return None
                 if stream.proc is not None:
                     return stream.proc
-                cmd = self._build_pipe_command(stream.directory, fmt, stream.kind)
+                cmd = self._build_pipe_command(stream.directory, fmt, stream.kind, mode=stream.mode)
+                stdout_target = subprocess.PIPE if stream.mode == "fmp4" else subprocess.DEVNULL
                 proc = subprocess.Popen(
-                    cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stream.log_handle,
+                    cmd, stdin=subprocess.PIPE, stdout=stdout_target, stderr=stream.log_handle,
                     cwd=stream.directory, start_new_session=True, close_fds=True,
                 )
                 stream.proc = proc
-                return proc
+            if stream.mode == "fmp4":
+                threading.Thread(
+                    target=self._fmp4_reader, args=(stream, proc),
+                    name="fmp4-" + stream.id[:6], daemon=True,
+                ).start()
+            return proc
 
         try:
             req = urllib.request.Request(source_url, headers=headers)
@@ -246,17 +394,18 @@ class StreamManager:
             elif not stream.stop_event.is_set():
                 stream.failed = True
 
-    def start(self, device_id: str, source_url: str, kind: str, referer: str, dev: dict | None = None, source_format: str = "auto") -> Stream:
+    def start(self, device_id: str, source_url: str, kind: str, referer: str, dev: dict | None = None, source_format: str = "auto", mode: str = "hls") -> Stream:
         if not self.available():
             raise StreamError("服务器未安装 FFmpeg，无法转码视频流")
         if not (source_url.startswith("http://") or source_url.startswith("https://")):
             raise StreamError("上游返回了不受支持的视频地址")
+        mode = "fmp4" if mode == "fmp4" and kind == "live" else "hls"
         with self.lock:
             if kind == "live":
                 old_id = self.live.get(device_id)
                 if old_id and old_id in self.streams:
                     existing = self.streams[old_id]
-                    alive = not existing.failed and (existing.proc is None or existing.proc.poll() is None)
+                    alive = not existing.failed and existing.mode == mode and (existing.proc is None or existing.proc.poll() is None)
                     if alive:
                         existing.last_access = time.time()
                         return existing
@@ -268,17 +417,18 @@ class StreamManager:
             log_handle = open(log_path, "wb")
             proc = None
             if source_format != "h5wasm":
-                cmd = self._build_command(directory, source_url, kind, referer)
+                cmd = self._build_command(directory, source_url, kind, referer, mode=mode)
+                stdout_target = subprocess.PIPE if mode == "fmp4" else subprocess.DEVNULL
                 try:
                     proc = subprocess.Popen(
-                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_handle,
+                        cmd, stdin=subprocess.DEVNULL, stdout=stdout_target, stderr=log_handle,
                         cwd=directory, start_new_session=True, close_fds=True,
                     )
                 except OSError as exc:
                     log_handle.close()
                     shutil.rmtree(directory, ignore_errors=True)
                     raise StreamError("无法启动 FFmpeg：%s" % exc)
-            stream = Stream(stream_id, device_id, kind, directory, proc, log_handle, log_path, referer)
+            stream = Stream(stream_id, device_id, kind, directory, proc, log_handle, log_path, referer, mode=mode)
             self.streams[stream_id] = stream
             if kind == "live":
                 self.live[device_id] = stream_id
@@ -286,6 +436,11 @@ class StreamManager:
             threading.Thread(
                 target=self._h5wasm_bridge, args=(stream, source_url, referer),
                 name="h5wasm-" + stream_id[:6], daemon=True,
+            ).start()
+        elif mode == "fmp4" and proc is not None:
+            threading.Thread(
+                target=self._fmp4_reader, args=(stream, proc),
+                name="fmp4-" + stream_id[:6], daemon=True,
             ).start()
         if kind == "live" and dev is not None and dev.get("is_v2", True):
             threading.Thread(target=self._keepalive_loop, args=(stream, dev), name="keepalive-" + stream_id[:6], daemon=True).start()
@@ -313,16 +468,29 @@ class StreamManager:
 
     def public_status(self, stream: Stream) -> dict:
         code = stream.proc.poll() if stream.proc is not None else None
-        playlist = os.path.exists(os.path.join(stream.directory, "index.m3u8"))
-        if stream.failed:
+        if getattr(stream, "mode", "hls") == "fmp4":
+            ready = bool(stream.fmp4_init)
+        else:
+            ready = os.path.exists(os.path.join(stream.directory, "index.m3u8"))
+        if getattr(stream, "failed", False):
             state = "error"
         elif code is None:
-            state = "running" if playlist else "starting"
-        elif code == 0 and playlist:
+            state = "running" if ready else "starting"
+        elif code == 0 and ready:
             state = "ended" if stream.kind == "playback" else "error"
         else:
             state = "error"
-        return {"id": stream.id, "state": state, "kind": stream.kind, "device_id": stream.device_id, "hls": "/streams/%s/index.m3u8" % stream.id}
+        out = {
+            "id": stream.id,
+            "state": state,
+            "kind": stream.kind,
+            "mode": getattr(stream, "mode", "hls"),
+            "device_id": stream.device_id,
+            "hls": "/streams/%s/index.m3u8" % stream.id,
+        }
+        if out["mode"] == "fmp4":
+            out["fmp4"] = "/streams/%s/live.mp4" % stream.id
+        return out
 
     def stop(self, stream_id: str) -> bool:
         with self.lock:
@@ -336,6 +504,10 @@ class StreamManager:
             self.live.pop(stream.device_id, None)
         if hasattr(stream, "stop_event"):
             stream.stop_event.set()
+        if hasattr(stream, "fmp4_ready"):
+            stream.fmp4_ready.set()
+        if hasattr(stream, "close_subscribers"):
+            stream.close_subscribers()
         try:
             if stream.proc is not None and stream.proc.poll() is None:
                 try:

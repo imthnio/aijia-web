@@ -9,7 +9,7 @@
   <title>爱家云监控 · 实时画面</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/styles.css?v=20261222c">
+  <link rel="stylesheet" href="/static/styles.css?v=20261222d">
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -209,26 +209,30 @@
     </div>
   </div>
 
-  <!-- Cloud playback: native dialog gives top layer + focus containment. -->
+  <!-- Cloud / SD playback: native dialog gives top layer + focus containment. -->
   <dialog id="playback-dialog" class="glass-dialog playback-dialog" aria-labelledby="pb-title">
     <div class="dialog-head">
-      <div><p class="kicker">云端录像</p><h2 id="pb-title">云回放</h2></div>
+      <div><p id="pb-kicker" class="kicker">录像回放</p><h2 id="pb-title">录像回放</h2></div>
       <button id="pb-close" class="btn btn-icon dialog-close" type="button" aria-label="关闭回放"><svg class="icon"><use href="#i-close"></use></svg></button>
     </div>
     <div class="pb-layout">
       <aside class="pb-side" aria-label="选择回放日期和片段">
+        <div class="pb-source-bar" role="group" aria-label="录像来源">
+          <button id="pb-src-sd" class="pb-src-btn" type="button" data-source="sd" aria-pressed="false">内存卡</button>
+          <button id="pb-src-cloud" class="pb-src-btn" type="button" data-source="cloud" aria-pressed="false">云端</button>
+        </div>
         <label class="field-label" for="pb-date">录像日期</label>
         <div class="date-row">
           <input id="pb-date" class="field-input" type="date">
           <button id="pb-search" class="btn btn-secondary" type="button"><svg class="icon"><use href="#i-refresh"></use></svg><span class="btn-label">查询</span></button>
         </div>
-        <div class="pb-list-head"><span id="pb-hint" class="pb-hint" role="status" aria-live="polite">选择日期后查询云录像</span></div>
+        <div class="pb-list-head"><span id="pb-hint" class="pb-hint" role="status" aria-live="polite">选择日期后查询录像</span></div>
         <div id="pb-list" class="pb-list"></div>
       </aside>
       <section class="pb-stage" aria-label="回放画面">
         <div class="pb-viewer">
-          <video id="pb-video" controls playsinline preload="metadata" aria-label="云回放视频"></video>
-          <div id="pb-placeholder" class="pb-placeholder"><svg class="icon"><use href="#i-history"></use></svg><strong>选择一段录像开始回放</strong><span>云回放由爱家云端提供，载入需要几秒。</span></div>
+          <video id="pb-video" controls playsinline preload="metadata" aria-label="录像回放视频"></video>
+          <div id="pb-placeholder" class="pb-placeholder"><svg class="icon"><use href="#i-history"></use></svg><strong>选择一段录像开始回放</strong><span>支持摄像头内存卡与云端录像，载入需要几秒。</span></div>
           <div id="pb-loading" class="pb-loading" hidden><span class="spinner" aria-hidden="true"></span><p>正在载入回放…</p></div>
         </div>
         <div class="pb-caption"><span id="pb-status" role="status" aria-live="polite">等待选择录像片段</span><button id="pb-stop" class="btn btn-secondary btn-small" type="button" hidden><svg class="icon"><use href="#i-stop"></use></svg><span class="btn-label">停止回放</span></button></div>
@@ -251,6 +255,6 @@
 
   <script src="/static/vendor/hls.min.js" defer></script>
   <script src="/static/vendor/qrcode.min.js" defer></script>
-  <script src="/static/app.js?v=20261222c" defer></script>
+  <script src="/static/app.js?v=20261222d" defer></script>
 </body>
 </html>

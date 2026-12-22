@@ -21,7 +21,7 @@
     qr: { active: false, id: null, expiresAt: 0, pollTimer: null, tickTimer: null, polling: false, seq: 0 },
     menuOpen: false,
     confirm: { busy: false, onAccept: null },
-    pb: { cam: null, hls: null, streamId: null, segments: [], activeIndex: -1, querySeq: 0, runId: 0, starting: false }
+    pb: { cam: null, hls: null, streamId: null, segments: [], activeIndex: -1, querySeq: 0, runId: 0, starting: false, source: "auto" }
   };
 
   // ---------------------------------------------------------------- feedback
@@ -113,8 +113,7 @@
 
   function destroyAllLocalStreams() {
     state.cards.forEach((card) => {
-      if (card.hls) destroyHls(card.hls);
-      card.hls = null;
+      destroyCardMedia(card);
       clearWatch(card);
       stopPtz(card);
       resetVideo(card.els.video);
@@ -483,7 +482,7 @@
           '<button class="screen-tool stop-btn" type="button" aria-label="停止直播">' + icon("stop") + '</button>' +
         '</div>' +
       '</div>' +
-      '<footer class="channel-foot"><span class="channel-meta"></span><div class="channel-actions"><button class="btn btn-secondary live-btn" type="button"><span class="live-icon">' + icon("play") + '</span><span class="live-label">观看直播</span></button><button class="btn btn-secondary playback-btn" type="button">' + icon("history") + '<span class="btn-label">云回放</span></button></div></footer>';
+      '<footer class="channel-foot"><span class="channel-meta"></span><div class="channel-actions"><button class="btn btn-secondary live-btn" type="button"><span class="live-icon">' + icon("play") + '</span><span class="live-label">观看直播</span></button><button class="btn btn-secondary playback-btn" type="button">' + icon("history") + '<span class="btn-label">回放</span></button></div></footer>';
     const indexLabel = pad2(index + 1);
     $(".ident-index", article).textContent = "CH " + indexLabel;
     cardVideoLabel(article, cam.name);
@@ -495,7 +494,7 @@
     if (!cam.online) $(".idle-offline", article).hidden = false;
 
     const card = {
-      cam, index, article, phase: "idle", streamId: null, hls: null, errorMsg: "", muted: true, watchStart: 0, watchTimer: null, runId: 0,
+      cam, index, article, phase: "idle", streamId: null, hls: null, mseAbort: null, mseUrl: null, mseTimer: null, streamMode: "hls", errorMsg: "", muted: true, watchStart: 0, watchTimer: null, runId: 0,
       ptzDir: 0, ptzTimer: null, ptzBusy: false, ptzChain: Promise.resolve(),
       els: {
         video: $("video", article), screen: $(".screen", article), idle: $(".screen-idle", article), connecting: $(".is-connecting", article), buffering: $(".is-buffering", article), errorBox: $(".is-error", article), errorDetail: $(".error-detail", article), retry: $(".retry-btn", article),
@@ -566,7 +565,7 @@
       e.liveIcon.setAttribute("href", "#i-stop"); e.liveLabel.textContent = "停止连接";
       e.liveBtn.classList.add("is-active");
     } else if (phase === "live") {
-      e.meta.textContent = "实时画面 · H.264 转码";
+      e.meta.textContent = card.streamMode === "fmp4" ? "实时画面 · 低延迟直推" : "实时画面 · H.264 转码";
       e.liveIcon.setAttribute("href", "#i-stop"); e.liveLabel.textContent = "停止直播";
       e.liveBtn.classList.add("is-active");
     } else if (phase === "buffering") {
@@ -680,6 +679,18 @@
   }
 
   function destroyHls(hls) { if (hls) { try { hls.destroy(); } catch (e) {} } }
+  function destroyCardMedia(card) {
+    if (card.hls) destroyHls(card.hls);
+    card.hls = null;
+    if (card.mseAbort) { try { card.mseAbort.abort(); } catch (e) {} }
+    card.mseAbort = null;
+    if (card.mseTimer) { clearInterval(card.mseTimer); card.mseTimer = null; }
+    if (card.mseUrl) { try { URL.revokeObjectURL(card.mseUrl); } catch (e) {} }
+    card.mseUrl = null;
+  }
+  function supportsFmp4Mse() {
+    return !!(window.MediaSource && typeof MediaSource.isTypeSupported === "function" && MediaSource.isTypeSupported('video/mp4; codecs="avc1.4D401F"'));
+  }
   function resetVideo(video) { try { video.pause(); } catch (e) {} video.removeAttribute("src"); try { video.load(); } catch (e) {} }
 
   function startWatch(card) {
@@ -701,18 +712,19 @@
   async function startLive(card) {
     if (isActive(card.phase)) return;
     const run = ++card.runId;
-    if (card.hls) destroyHls(card.hls);
-    card.hls = null;
+    destroyCardMedia(card);
     clearWatch(card);
     resetVideo(card.els.video);
     card.streamId = null; card.errorMsg = ""; card.muted = true; card.els.video.muted = true;
+    const wantMode = supportsFmp4Mse() ? "fmp4" : "hls";
+    card.streamMode = wantMode;
     updateMute(card);
     card.phase = "connecting";
     setCurrentChannel(card.cam.id, false);
     updateCard(card);
     let streamId = null;
     try {
-      const started = await api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/live", { method: "POST", body: {} });
+      const started = await api("/api/cameras/" + encodeURIComponent(card.cam.id) + "/live", { method: "POST", body: { mode: wantMode } });
       streamId = started.id;
       if (run !== card.runId || card.phase !== "connecting") { api("/api/streams/" + streamId + "/stop", { method: "POST", body: {} }).catch(() => {}); return; }
       card.streamId = streamId;
@@ -735,7 +747,97 @@
     }
   }
 
+  function attachFmp4Live(card, info, run) {
+    const video = card.els.video;
+    const ms = new MediaSource();
+    const url = URL.createObjectURL(ms);
+    card.mseUrl = url;
+    const abort = new AbortController();
+    card.mseAbort = abort;
+    video.src = url;
+
+    ms.addEventListener("sourceopen", async () => {
+      if (run !== card.runId) return;
+      let sb;
+      try {
+        sb = ms.addSourceBuffer('video/mp4; codecs="avc1.4D401F"');
+        sb.mode = "segments";
+      } catch (e) {
+        failLive(card, "浏览器不支持低延迟播放，请点击重试");
+        return;
+      }
+      const pending = [];
+      let flushing = false;
+      const flush = () => {
+        if (flushing || sb.updating || !pending.length || ms.readyState !== "open" || run !== card.runId) return;
+        flushing = true;
+        const chunk = pending.shift();
+        try {
+          sb.appendBuffer(chunk);
+        } catch (e) {
+          flushing = false;
+          if (e && e.name === "QuotaExceededError") {
+            try {
+              if (sb.buffered.length) sb.remove(sb.buffered.start(0), Math.max(sb.buffered.start(0), video.currentTime - 1));
+            } catch (_) {}
+          }
+        }
+      };
+      sb.addEventListener("updateend", () => {
+        flushing = false;
+        if (run !== card.runId) return;
+        if (video.paused && sb.buffered.length) video.play().catch(() => {});
+        if (sb.buffered.length) {
+          const end = sb.buffered.end(sb.buffered.length - 1);
+          const start = sb.buffered.start(0);
+          if (end - video.currentTime > 1.2) {
+            try { video.currentTime = Math.max(start, end - 0.25); } catch (_) {}
+          }
+          if (!sb.updating && video.currentTime - start > 8) {
+            try { sb.remove(start, video.currentTime - 3); return; } catch (_) {}
+          }
+        }
+        flush();
+      });
+
+      card.mseTimer = setInterval(() => {
+        if (run !== card.runId || !video.buffered.length) return;
+        const end = video.buffered.end(video.buffered.length - 1);
+        if (end - video.currentTime > 1.2) {
+          try { video.currentTime = Math.max(0, end - 0.25); } catch (_) {}
+        }
+      }, 1500);
+
+      try {
+        const resp = await fetch(info.fmp4 + "?v=" + Date.now(), { credentials: "same-origin", signal: abort.signal });
+        if (!resp.ok || !resp.body) throw new Error("stream_http_" + resp.status);
+        const reader = resp.body.getReader();
+        while (run === card.runId) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) {
+            if (pending.length > 30) pending.splice(0, pending.length - 10);
+            pending.push(value);
+            flush();
+          }
+        }
+        if (run === card.runId && isActive(card.phase)) {
+          failLive(card, "画面连接中断，请点击重新连接");
+        }
+      } catch (e) {
+        if (abort.signal.aborted || run !== card.runId) return;
+        failLive(card, "画面连接中断，请点击重新连接");
+      }
+    });
+  }
+
   function attachLive(card, info, run) {
+    if (info.mode === "fmp4" && info.fmp4 && supportsFmp4Mse()) {
+      card.streamMode = "fmp4";
+      attachFmp4Live(card, info, run);
+      return;
+    }
+    card.streamMode = "hls";
     const video = card.els.video;
     if (window.Hls && Hls.isSupported()) {
       let mediaRetries = 0, networkRetries = 0;
@@ -778,8 +880,7 @@
   function failLive(card, message) {
     const id = card.streamId;
     card.runId++;
-    if (card.hls) destroyHls(card.hls);
-    card.hls = null;
+    destroyCardMedia(card);
     resetVideo(card.els.video);
     clearWatch(card);
     stopPtz(card, true);
@@ -791,8 +892,7 @@
   async function stopLive(card) {
     const id = card.streamId;
     card.runId++;
-    if (card.hls) destroyHls(card.hls);
-    card.hls = null;
+    destroyCardMedia(card);
     resetVideo(card.els.video);
     clearWatch(card);
     stopPtz(card, true);
@@ -927,7 +1027,7 @@
   }
 
   async function sendPtz(card, direction) {
-    if (card.ptzBusy || card.phase !== "live") return;
+    if (card.ptzBusy || !card.cam.support_ptz) return;
     card.ptzBusy = true;
     try {
       await queuePtz(card, direction, "start");
@@ -996,21 +1096,28 @@
 
   function setPbPlaceholder(show) { $("#pb-placeholder").hidden = !show; }
 
+  function updatePbSourceButtons(source) {
+    $("#pb-src-sd").setAttribute("aria-pressed", source === "sd" ? "true" : "false");
+    $("#pb-src-cloud").setAttribute("aria-pressed", source === "cloud" ? "true" : "false");
+    $("#pb-kicker").textContent = source === "sd" ? "内存卡录像" : "云端录像";
+  }
+
   function openPlayback(card) {
     if (!card || $("#confirm-dialog").open) return;
     const pb = state.pb;
-    pb.cam = card.cam; pb.segments = []; pb.activeIndex = -1; pb.streamId = null; pb.starting = false; pb.querySeq++; pb.runId++;
-    $("#pb-title").textContent = card.cam.name + " · 云回放";
+    pb.cam = card.cam; pb.segments = []; pb.activeIndex = -1; pb.streamId = null; pb.starting = false; pb.querySeq++; pb.runId++; pb.source = "auto";
+    $("#pb-title").textContent = card.cam.name + " · 录像回放";
     $("#pb-date").value = localDate(new Date());
     $("#pb-list").replaceChildren();
-    $("#pb-hint").textContent = "正在查询当天的云录像…";
+    $("#pb-hint").textContent = "正在查询当天的录像…";
     $("#pb-status").textContent = "等待选择录像片段";
+    updatePbSourceButtons("sd");
     setBusy($("#pb-search"), false);
     destroyPbMedia(); setPbPlaceholder(true);
     const dialog = $("#playback-dialog");
     dialog.showModal();
     document.body.classList.add("modal-open");
-    querySegments();
+    querySegments("auto");
   }
 
   async function stopPbPlayback(updateStatus) {
@@ -1044,26 +1151,30 @@
     document.body.classList.remove("modal-open");
   }
 
-  async function querySegments() {
+  async function querySegments(requestedSource) {
     const pb = state.pb;
     if (!pb.cam) return;
     const value = $("#pb-date").value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) { toast("请选择一个有效日期", "error"); return; }
+    const src = requestedSource || pb.source || "auto";
     const parts = value.split("-").map(Number);
     const start = Math.floor(new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0).getTime() / 1000);
     const seq = ++pb.querySeq;
     const list = $("#pb-list");
     list.innerHTML = '<div class="pb-list-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
-    $("#pb-hint").textContent = "正在查询当天的云录像…";
+    $("#pb-hint").textContent = src === "sd" ? "正在查询当天的内存卡录像…" : src === "cloud" ? "正在查询当天的云录像…" : "正在查询当天的录像…";
     const button = $("#pb-search"); setBusy(button, true);
     try {
-      const data = await api("/api/cameras/" + encodeURIComponent(pb.cam.id) + "/playback?start=" + start + "&end=" + (start + 86400));
+      const data = await api("/api/cameras/" + encodeURIComponent(pb.cam.id) + "/playback?start=" + start + "&end=" + (start + 86400) + "&source=" + encodeURIComponent(src));
       if (seq !== pb.querySeq) return;
       pb.segments = data.segments || [];
+      pb.source = data.source || (src === "auto" ? "cloud" : src);
+      updatePbSourceButtons(pb.source);
+      const label = pb.source === "sd" ? "内存卡录像" : "云端录像";
       list.replaceChildren();
-      $("#pb-hint").textContent = pb.segments.length ? "共 " + pb.segments.length + " 段录像，选择一段播放" : "当天没有云录像";
+      $("#pb-hint").textContent = pb.segments.length ? "共 " + pb.segments.length + " 段" + label + "，选择一段播放" : "当天没有" + label;
       if (!pb.segments.length) {
-        const empty = document.createElement("p"); empty.className = "pb-empty-inline"; empty.textContent = "这一天没有可回放的云端录像。可以换一个日期再查。"; list.appendChild(empty);
+        const empty = document.createElement("p"); empty.className = "pb-empty-inline"; empty.textContent = "这一天没有可回放的" + label + "。可以切换来源或换一个日期再查。"; list.appendChild(empty);
         return;
       }
       pb.segments.forEach((segment, index) => {
@@ -1079,11 +1190,14 @@
       if (seq !== pb.querySeq || e.status === 401) return;
       list.replaceChildren();
       const error = document.createElement("p"); error.className = "pb-empty-inline"; error.textContent = "查询没有成功：" + e.message; list.appendChild(error);
-      $("#pb-hint").textContent = "云录像查询失败";
+      $("#pb-hint").textContent = "录像查询失败";
     } finally {
       if (seq === pb.querySeq) setBusy(button, false);
     }
   }
+
+  $("#pb-src-sd").addEventListener("click", () => { state.pb.source = "sd"; updatePbSourceButtons("sd"); querySegments("sd"); });
+  $("#pb-src-cloud").addEventListener("click", () => { state.pb.source = "cloud"; updatePbSourceButtons("cloud"); querySegments("cloud"); });
 
   async function playSegment(index) {
     const pb = state.pb;
@@ -1102,7 +1216,7 @@
     const camId = pb.cam.id;
     let streamId = null;
     try {
-      const started = await api("/api/cameras/" + encodeURIComponent(camId) + "/playback", { method: "POST", body: { start: segment.start, end: segment.end } });
+      const started = await api("/api/cameras/" + encodeURIComponent(camId) + "/playback", { method: "POST", body: { start: segment.start, end: segment.end, source: pb.source === "sd" ? "sd" : "cloud" } });
       streamId = started.id;
       if (run !== pb.runId || pb.activeIndex !== index) { api("/api/streams/" + streamId + "/stop", { method: "POST", body: {} }).catch(() => {}); return; }
       pb.streamId = streamId;
